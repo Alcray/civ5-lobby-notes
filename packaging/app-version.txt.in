@@ -1,0 +1,23 @@
+VSVersionInfo(
+    ffi=FixedFileInfo(
+        filevers=(@VERSION_TUPLE@),
+        prodvers=(@VERSION_TUPLE@),
+        mask=0x3f,
+        flags=0,
+        OS=0x40004,
+        fileType=1,
+        subtype=0,
+        date=(0, 0),
+    ),
+    kids=[
+        StringFileInfo([StringTable('040904B0', [
+            StringStruct('FileDescription', 'Civ V Lobby Notes'),
+            StringStruct('FileVersion', '@VERSION@'),
+            StringStruct('InternalName', 'CivVLobbyNotes'),
+            StringStruct('OriginalFilename', 'CivVLobbyNotes.exe'),
+            StringStruct('ProductName', 'Civ V Lobby Notes'),
+            StringStruct('ProductVersion', '@VERSION@'),
+        ])]),
+        VarFileInfo([VarStruct('Translation', [0x0409, 1200])]),
+    ],
+)

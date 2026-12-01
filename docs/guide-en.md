@@ -4,6 +4,8 @@ Keep the panel open while you play. It remembers the outcomes you record for eac
 
 ![Version 1.1 compact panel with three example players and their personal marks](screenshots/compact-panel.png)
 
+Version 1.1.1 adds a **Civ V Lobby Notes** icon in the Windows notification area. Click **×** to hide the panel and keep tracking. Click the icon to reopen it or right-click → **Выйти** to quit. If the icon appears under **^**, drag it beside the clock to keep it visible.
+
 [Download the illustrated guide to the v1.0 full journal (PDF)](https://github.com/Alcray/civ5-lobby-notes/releases/download/v1.0.0/Civ-V-Lobby-Notes-Guide.pdf)
 
 ## 1. Install and open the corner panel

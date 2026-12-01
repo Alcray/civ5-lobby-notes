@@ -5,7 +5,7 @@ param(
     [string]$BuildDir,
     [string]$OutputDir,
     [ValidatePattern('^\d+\.\d+\.\d+$')]
-    [string]$Version = '1.1.0'
+    [string]$Version = '1.1.1'
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -27,9 +27,15 @@ $integration = Join-Path $root 'integration'
 $assets = Get-ChildItem -LiteralPath $integration -File -Recurse | Where-Object {
     $_.Extension -in '.ps1', '.lua', '.xml', '.json', '.ini', '.txt'
 }
+$versionTemplate = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'app-version.txt.in'))
+$versionTuple = (($Version -split '\.') -join ', ') + ', 0'
+$versionText = $versionTemplate.Replace('@VERSION_TUPLE@', $versionTuple).Replace('@VERSION@', $Version)
+$versionPath = Join-Path $BuildDir 'app-version.txt'
+[IO.File]::WriteAllText($versionPath, $versionText, [Text.UTF8Encoding]::new($false))
 $pyArguments = @(
     '-m', 'PyInstaller', '--noconfirm', '--clean', '--noupx', '--windowed', '--onedir',
     '--name', 'CivVLobbyNotes', '--paths', $root, '--icon', (Join-Path $PSScriptRoot 'lobby.ico'),
+    '--version-file', $versionPath,
     '--add-data', "$(Join-Path $PSScriptRoot 'lobby.ico');.",
     '--workpath', (Join-Path $BuildDir 'cache'), '--distpath', (Join-Path $BuildDir 'bundle'),
     '--specpath', $BuildDir

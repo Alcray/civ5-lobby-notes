@@ -5,6 +5,7 @@ import argparse
 import ctypes
 import os
 from pathlib import Path
+import queue
 import subprocess
 import sys
 import tempfile
@@ -45,11 +46,14 @@ def safe_to_show():
         return False
 
 
-def main_window(only_if_idle=False):
+def main_window(only_if_idle=False, start_in_tray=False):
     if only_if_idle and not safe_to_show():
         return
     if already_running():
-        if not only_if_idle:
+        if not only_if_idle and not start_in_tray:
+            from app.tray import show_existing
+            if show_existing():
+                return
             root = tk.Tk()
             root.withdraw()
             messagebox.showinfo("Журнал лобби", "Оверлей уже открыт. Его можно выбрать через Alt+Tab.",
@@ -70,6 +74,32 @@ def main_window(only_if_idle=False):
         else:
             setup_window(root, paths, directory, change_paths)
     ui = Overlay(root, store, on_setup=setup)
+    tray = None
+    if sys.platform == "win32":
+        from app.tray import TrayIcon
+        tray_commands = queue.SimpleQueue()
+        icon = resources().parent / ("lobby.ico" if getattr(sys, "frozen", False) else "packaging/lobby.ico")
+        tray = TrayIcon(icon, tray_commands.put)
+        tray.start()
+        def close_panel():
+            if tray.registered:
+                root.withdraw()
+            else:
+                root.destroy()
+        root.protocol("WM_DELETE_WINDOW", close_panel)
+        def handle_tray():
+            while not tray_commands.empty():
+                command = tray_commands.get()
+                if command == "quit":
+                    root.destroy()
+                    return
+                if command == "show":
+                    root.deiconify()
+                    root.lift()
+                elif command == "hide":
+                    root.withdraw()
+            root.after(100, handle_tray)
+        root.after(100, handle_tray)
     monitor = None
     def change_paths(new):
         nonlocal paths, monitor
@@ -99,9 +129,14 @@ def main_window(only_if_idle=False):
         if only_if_idle and not safe_to_show():
             root.destroy()
             return
-        root.deiconify()
+        if not start_in_tray or tray is None:
+            root.deiconify()
+        elif not tray.registered and safe_to_show():
+            root.deiconify()
         root.mainloop()
     finally:
+        if tray is not None:
+            tray.close()
         store.close()
 
 
@@ -157,6 +192,7 @@ def main():
     options.add_argument("--finish-pending", action="store_true")
     options.add_argument("--cancel-pending", action="store_true")
     options.add_argument("--start-if-idle", action="store_true")
+    options.add_argument("--start-in-tray", action="store_true")
     options.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
@@ -173,7 +209,7 @@ def main():
         except OSError:
             return 1
     else:
-        main_window(only_if_idle=args.start_if_idle)
+        main_window(only_if_idle=args.start_if_idle, start_in_tray=args.start_in_tray)
     return 0
 
 
