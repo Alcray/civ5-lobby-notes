@@ -2,6 +2,8 @@
 
 Keep the panel open while you play. It remembers the outcomes you record for each player and shows them when you host or join another lobby. Version 1.1 opens a compact panel in the upper-right corner. The full-journal examples below show sample players and simulated game events.
 
+![Version 1.1 compact panel with three example players and their personal marks](screenshots/compact-panel.png)
+
 [Download the illustrated guide to the v1.0 full journal (PDF)](https://github.com/Alcray/civ5-lobby-notes/releases/download/v1.0.0/Civ-V-Lobby-Notes-Guide.pdf)
 
 ## 1. Install and open the corner panel
