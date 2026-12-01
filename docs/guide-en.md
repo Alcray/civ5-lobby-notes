@@ -2,7 +2,7 @@
 
 Start Civ V as usual. Lobby Notes starts in the Windows tray and shows the marks you saved when you host or join a multiplayer lobby. The screenshots below use sample players and simulated game events.
 
-![Version 1.1 compact panel with three example players and their personal marks](screenshots/compact-panel.png)
+![The panel opened beside the Windows notification area, with leaver, agreed exit and stayed marks for three sample players](screenshots/tray-panel.png)
 
 Click the **Civ V Lobby Notes** icon beside the clock to open the panel beside that icon. If Windows puts it under **^**, click it there or drag it beside the clock. Click **×** to hide the panel and keep tracking. Right-click the icon and choose **Выйти** to quit tracking until the next time you launch the game.
 
