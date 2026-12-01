@@ -94,6 +94,21 @@ class Notes(unittest.TestCase):
         self.assertEqual(decode_line(line(sid="-")).players[0]["steam_id"], None)
         self.assertIsNone(decode_line(line().rstrip() + b";1,-,41"))
 
+    def test_private_annotation_is_visible_without_creating_a_match_result(self):
+        self.db.set_annotation("Ada", ID, "Личная пометка", "Комментарий")
+        profile, = self.db.search("Ada")
+        self.assertEqual((profile["annotation_details"], profile["count"]), ("Комментарий", 0))
+        self.assertEqual(self.db.history(profile["key"]), [])
+        self.assertIsNone(self.db.lookup("Ada", OTHER))
+        self.db.record("Ada", ID, "stayed")
+        self.db.set_annotation("Renamed", ID, "Другая пометка")
+        profile = self.db.lookup("Alias", ID)
+        self.assertEqual((profile["annotation"], profile["status"], profile["count"]),
+                         ("Другая пометка", "stayed", 1))
+        self.db.set_annotation("Renamed", ID, "")
+        self.assertNotIn("annotation", self.db.lookup("Alias", ID))
+        self.assertEqual(self.db.lookup("Alias", ID)["leaver_count"], 0)
+
     def test_tail_attachment_partial_lines_truncation_and_regrowth(self):
         self.log.write_bytes(line("left", "game"))
         reader = Tail(self.log)

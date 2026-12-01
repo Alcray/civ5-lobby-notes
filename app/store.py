@@ -55,10 +55,34 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS entries_key ON entries(key, id);
                 CREATE INDEX IF NOT EXISTS entries_status ON entries(status);
+                CREATE TABLE IF NOT EXISTS player_annotations (
+                    key TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    steam_id TEXT,
+                    label TEXT NOT NULL,
+                    details TEXT NOT NULL
+                );
             """)
 
     def close(self):
         self.db.close()
+
+    def set_annotation(self, name, steam_id, label, details=""):
+        key, name, steam_id = player_id(name, steam_id)
+        label = " ".join(label.split())
+        details = details.strip()
+        if len(label) > 24 or len(details) > 2000:
+            raise ValueError("До 24 символов в пометке и до 2000 в подробностях.")
+        if details and not label:
+            raise ValueError("Введите короткую пометку для лобби.")
+        with self.db:
+            if not label:
+                self.db.execute("DELETE FROM player_annotations WHERE key=?", (key,))
+                return
+            self.db.execute("""
+                INSERT INTO player_annotations(key,name,steam_id,label,details) VALUES(?,?,?,?,?)
+                ON CONFLICT(key) DO UPDATE SET name=excluded.name, label=excluded.label,
+                    details=excluded.details""", (key, name, steam_id, label, details))
 
     def record(self, name, steam_id, status, note=""):
         key, name, steam_id = player_id(name, steam_id)
@@ -113,7 +137,7 @@ class Store:
     def _profiles(self, key=None):
         # id defines observation order even when older pending events are resolved later.
         condition = "" if key is None else " AND key=?"
-        return self._rows("""
+        profiles = self._rows("""
             SELECT e.*, stats.count, stats.leaver_count,
                    strftime('%Y-%m-%d %H:%M',e.seen_at,'localtime') AS date
             FROM entries e JOIN (
@@ -122,6 +146,18 @@ class Store:
                 WHERE status IN ('agreed','stayed','leaver')""" + condition + """
                 GROUP BY key
             ) stats ON e.id=stats.last_id ORDER BY e.id DESC""", () if key is None else (key,))
+        by_key = {p["key"]: p for p in profiles}
+        for annotation in self._rows("SELECT * FROM player_annotations"
+                                     + (" WHERE key=?" if key is not None else "")
+                                     + " ORDER BY name", () if key is None else (key,)):
+            profile = by_key.get(annotation["key"])
+            if profile is None:
+                profile = {field: annotation[field] for field in ("key", "name", "steam_id")}
+                profile.update(status=None, count=0, leaver_count=0)
+                profiles.append(profile)
+            profile["annotation"] = annotation["label"]
+            profile["annotation_details"] = annotation["details"]
+        return profiles
 
     def lookup(self, name, steam_id=None):
         key, _, _ = player_id(name, steam_id)

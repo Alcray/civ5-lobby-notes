@@ -75,6 +75,7 @@ def compile_game_fixture(directory):
     try:
         db.record("Beacon", "76561198000000003", "leaver")
         db.record("Orion", None, "agreed")
+        db.set_annotation("Orion", None, "Личная пометка", "Тест")
         db.record("Luna", None, "stayed")
     finally:
         db.close()
@@ -150,6 +151,7 @@ def check_first_lobby(overlay, log, game_hwnd):
     win32gui.EnumChildWindows(window, read_label, None)
     all_labels = " ".join(labels)
     assert "Beacon" in all_labels and "ливер" in all_labels.casefold(), all_labels
+    assert "Orion" in all_labels and "Личная пометка" in all_labels, all_labels
     assert not panel_visible(overlay), "The passive view also activated the full interactive panel"
     left, top, right, bottom = icon_rect()
     assert_near(win32gui.GetWindowRect(window), (left+right)//2, (top+bottom)//2)

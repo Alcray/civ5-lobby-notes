@@ -163,6 +163,18 @@ def run():
                 press(overlay.full, "К значку")
                 press(overlay.corner, "Журнал")
                 assert not overlay.compact and overlay.full.winfo_ismapped()
+                overlay._detail({"name": "Гость 4", "steam_id": None})
+                update()
+                detail, = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel) and w.winfo_ismapped()]
+                press(detail, "Пометка")
+                editor, = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)
+                           and w.title() == "Личная пометка"]
+                next(w for w in children(editor) if isinstance(w, tk.Entry)).insert(0, "Моя пометка")
+                press(editor, "Сохранить")
+                assert "Моя пометка" in texts(detail)
+                detail.destroy()
+                press(overlay.full, "К значку")
+                badge("Гость 4", "Моя пометка")
         finally:
             root.destroy()
             store.close()

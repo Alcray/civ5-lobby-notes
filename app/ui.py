@@ -310,13 +310,16 @@ class Overlay:
     def _ranked(self, players):
         ranked = [(p, self.store.lookup(p["name"], p.get("steam_id")) or {}) for p in players]
         # All marked players take precedence over unmarked players in the two compact views.
-        ranked.sort(key=lambda item: {"leaver": 0, "agreed": 1, "stayed": 1}.get(item[1].get("status"), 2))
+        ranked.sort(key=lambda item: -1 if item[1].get("annotation")
+                    else {"leaver": 0, "agreed": 1, "stayed": 1}.get(item[1].get("status"), 2))
         for player, profile in ranked:
             status = profile.get("status")
             label, color, bg = STATES.get(status, ("Без отметки", MUTED, RAISED))
             short = {"agreed": "По договорённости", "stayed": "Остался"}.get(status, label)
             if profile.get("count"):
                 short += f"  {profile['leaver_count']}/{profile['count']}"
+            if profile.get("annotation"):
+                short, color, bg = profile["annotation"], GOLD, "#51452c"
             yield player, _display_name(player["name"]), short, color, bg
 
     def _render_corner(self, players, pending):
@@ -477,12 +480,16 @@ class Overlay:
         label, fg, bg = STATES.get(status, ("Без отметки", MUTED, RAISED))
         right = tk.Frame(row, bg=SURFACE)
         right.pack(side="right", padx=(4, 0))
-        tk.Label(right, text=label, fg=fg, bg=bg, font=(FONT, 9, "bold"), padx=6, pady=3).pack(anchor="e")
+        annotation = (profile or {}).get("annotation")
+        if annotation:
+            _label(right, annotation, 9, GOLD, True).pack(anchor="e")
+        if status or not annotation:
+            tk.Label(right, text=label, fg=fg, bg=bg, font=(FONT, 9, "bold"), padx=6, pady=3).pack(anchor="e")
         if previous and player_id(player["name"], player.get("steam_id"))[0] not in self.finished:
             _button(right, "Отметить «Остался»", lambda: self._mark_stayed(player)).pack(anchor="e", pady=(4, 0))
         _label(row, _display_name(player["name"]), 11, bold=True).pack(fill="x")
         details = []
-        if profile:
+        if profile and profile.get("count"):
             details.append(f"Ливов {profile['leaver_count']}/{profile['count']}")
         if player in self.manual:
             details.append("Добавлен вручную")
@@ -563,6 +570,7 @@ class Overlay:
         actions = tk.Frame(body, bg=BG)
         actions.pack(fill="x", pady=10)
         _button(actions, "Записать результат", lambda: self._editor(player, on_saved=history), True).pack(side="left")
+        _button(actions, "Пометка", lambda: self._annotation_editor(player, history)).pack(side="left", padx=4)
         if player in self.manual:
             def remove():
                 if player in self.manual:
@@ -579,7 +587,12 @@ class Overlay:
             rows.clear()
             profile = self.store.lookup(player["name"], player.get("steam_id"))
             entries = self.store.history(profile["key"]) if profile else []
-            if not entries:
+            if profile and profile.get("annotation"):
+                _label(rows.body, profile["annotation"], 11, GOLD, True).pack(fill="x")
+                if profile["annotation_details"]:
+                    _label(rows.body, profile["annotation_details"], 10, justify="left",
+                           wraplength=320).pack(fill="x", pady=(0, 8))
+            elif not entries:
                 _label(rows.body, "У этого игрока ещё нет записей.", 10, MUTED).pack(fill="x", pady=8)
             for item in entries:
                 row = tk.Frame(rows.body, bg=SURFACE, padx=9, pady=7)
@@ -592,6 +605,42 @@ class Overlay:
                     _label(row, item["note"], 10, justify="left", wraplength=245).pack(fill="x", pady=(3, 0))
         history()
         self._place(dialog, height=376)
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
+
+    def _annotation_editor(self, player, refresh):
+        name, sid = player["name"], player.get("steam_id")
+        profile = self.store.lookup(name, sid) or {}
+        dialog = self._dialog("Личная пометка")
+        body = tk.Frame(dialog, bg=BG, padx=14, pady=12)
+        body.pack(fill="both", expand=True)
+        _label(body, _display_name(name), 14, bold=True).pack(fill="x")
+        _label(body, "Пометка в лобби · до 24 символов", 10, MUTED).pack(fill="x", pady=(8, 2))
+        label = _entry(body)
+        label.pack(fill="x")
+        label.insert(0, profile.get("annotation", ""))
+        _label(body, "Подробности", 10, MUTED).pack(fill="x", pady=(8, 2))
+        details = tk.Text(body, height=4, wrap="word", bg=SURFACE, fg=INK, insertbackground=INK)
+        details.pack(fill="x")
+        details.insert("1.0", profile.get("annotation_details", ""))
+        error = _label(body, "", 9, "#ffd0c3")
+        error.pack(fill="x")
+
+        def save(clear=False):
+            try:
+                self.store.set_annotation(name, sid, "" if clear else label.get(),
+                                          "" if clear else details.get("1.0", "end-1c"))
+            except (ValueError, sqlite3.Error) as exc:
+                error.configure(text=str(exc))
+                return
+            dialog.destroy()
+            self._render()
+            refresh()
+
+        _button(body, "Сохранить", save, True).pack(side="left")
+        if profile.get("annotation"):
+            _button(body, "Убрать пометку", lambda: save(True)).pack(side="right")
+        self._place(dialog)
+        label.focus_set()
         dialog.bind("<Escape>", lambda _: dialog.destroy())
 
     def notify_departure(self, player):
