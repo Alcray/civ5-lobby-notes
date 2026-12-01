@@ -2,6 +2,8 @@
 
 Личный оверлей для сетевых лобби **Sid Meier’s Civilization V** на Windows 10/11 x64. Когда вы создаёте лобби или присоединяетесь к нему, панель показывает игроков, их последние отметки и количество записанных ливов. Журнал хранится на вашем компьютере. Другим участникам устанавливать оверлей не нужно.
 
+[English guide with screenshots](docs/guide-en.md)
+
 ## Первый запуск
 
 1. После партии закройте Civilization V и скачайте **CivVLobbyNotes-Setup.exe**. [Релизы](https://github.com/Alcray/civ5-lobby-notes/releases/latest)
