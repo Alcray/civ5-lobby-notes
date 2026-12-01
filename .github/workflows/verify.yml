@@ -1,0 +1,54 @@
+name: Verify Windows overlay
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Optional release tag to verify the published installer
+        required: false
+        type: string
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Local database, game log and overlay state
+        run: python -m unittest discover -s tests -p 'test*.py' -v
+      - name: Connect, repair and disconnect a disposable game installation
+        run: python -m unittest discover -s tests -p 'integration*test.py' -v
+      - name: Replay game callbacks under Lua 5.1
+        run: |
+          python -m pip install --only-binary=:all: lupa==2.6
+          python -c "from lupa.lua51 import LuaRuntime; LuaRuntime().execute(open('tests/integration_events.lua', encoding='utf-8').read())"
+      - name: Exercise the desktop panel on the disposable runner
+        run: python tests/desktop_smoke.py
+      - name: Install the release, start its self-test and uninstall
+        if: github.event_name == 'workflow_dispatch' && inputs.release != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFY_TAG: ${{ inputs.release }}
+        shell: pwsh
+        run: |
+          gh release download "$env:VERIFY_TAG" --pattern "CivVLobbyNotes-Setup.exe" --pattern "SHA256SUMS.txt" --dir "$env:RUNNER_TEMP"
+          if ($LASTEXITCODE) { throw 'Release download failed' }
+          $setup = Join-Path $env:RUNNER_TEMP 'CivVLobbyNotes-Setup.exe'
+          $expected = (Get-Content (Join-Path $env:RUNNER_TEMP 'SHA256SUMS.txt') -Raw).Trim().Split(' ')[0]
+          if ((Get-FileHash -LiteralPath $setup).Hash -ine $expected) { throw 'Release checksum mismatch' }
+          $program = Join-Path $env:LOCALAPPDATA 'Programs/CivVLobbyNotes'
+          $exe = Join-Path $program 'CivVLobbyNotes.exe'
+          $result = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS' -WindowStyle Hidden -Wait -PassThru
+          if ($result.ExitCode) { throw "Setup exit $($result.ExitCode)" }
+          $result = Start-Process -FilePath $exe -ArgumentList '--self-test' -WindowStyle Hidden -Wait -PassThru
+          if ($result.ExitCode) { throw "Self-test exit $($result.ExitCode)" }
+          python -c "from pathlib import Path; from app.store import Store; import os; db=Store(Path(os.environ['LOCALAPPDATA'])/'CivVLobbyNotes'/'notes.sqlite3'); db.record('Example', None, 'stayed', ''); db.close()"
+          $result = Start-Process -FilePath (Join-Path $program 'unins000.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -WindowStyle Hidden -Wait -PassThru
+          if ($result.ExitCode -or (Test-Path $exe)) { throw 'Uninstall failed' }
+          python -c "from pathlib import Path; from app.store import Store; import os; db=Store(Path(os.environ['LOCALAPPDATA'])/'CivVLobbyNotes'/'notes.sqlite3'); assert db.lookup('Example')['status']=='stayed'; db.close()"

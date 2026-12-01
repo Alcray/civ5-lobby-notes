@@ -1,0 +1,579 @@
+"""Local, Russian-language desktop overlay for Civilization V."""
+
+import ctypes
+import os
+import queue
+import sqlite3
+import sys
+import threading
+import tkinter as tk
+import unicodedata
+from collections import deque
+from ctypes import wintypes
+from pathlib import Path
+from tkinter import messagebox, ttk
+
+from .store import player_id
+
+
+BG = "#19201e"
+SURFACE = "#222c28"
+RAISED = "#2c3832"
+LINE = "#405047"
+INK = "#f3f0e4"
+MUTED = "#b7c2b9"
+GOLD = "#e6c888"
+DARK = "#1e261f"
+FONT = "Segoe UI"
+STATES = {
+    "leaver": ("Ливер", "#ffd0c3", "#603b34"),
+    "agreed": ("Ушёл по договорённости", "#ffe4a9", "#51452c"),
+    "stayed": ("Остался до конца", "#c5ecd3", "#304c3a"),
+}
+
+
+def _display_name(name):
+    # Keep exact identities for matching. Player-provided controls must not break a row.
+    visible = "".join(" " if unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"}
+                      and ch not in "\u200c\u200d" else ch for ch in name)
+    if not visible.replace("\u200c", "").replace("\u200d", "").strip():
+        return "Игрок без видимого ника"
+    return " ".join(visible.split())
+
+
+def _label(parent, text="", size=10, color=INK, bold=False, **kw):
+    return tk.Label(parent, text=text, font=(FONT, size, "bold" if bold else "normal"),
+                    fg=color, bg=parent["bg"], anchor="w", **kw)
+
+
+def _button(parent, text, command, primary=False, **kw):
+    return tk.Button(parent, text=text, command=command, font=(FONT, 9, "bold"),
+                     relief="flat", bd=0, highlightthickness=1, highlightcolor=GOLD,
+                     highlightbackground=LINE, cursor="hand2", padx=10, pady=5,
+                     bg=GOLD if primary else RAISED, fg=DARK if primary else INK,
+                     activebackground="#f4dcab" if primary else LINE,
+                     activeforeground=DARK if primary else INK, **kw)
+
+
+def _entry(parent, **kw):
+    return tk.Entry(parent, bg=SURFACE, fg=INK, insertbackground=INK,
+                    selectbackground=LINE, selectforeground=INK, relief="flat",
+                    highlightthickness=1, highlightbackground=LINE, highlightcolor=GOLD,
+                    font=(FONT, 11), **kw)
+
+
+def _listen(widget, command):
+    if isinstance(widget, tk.Button):
+        return
+    widget.configure(cursor="hand2")
+    widget.bind("<Button-1>", lambda _event: command())
+    for child in widget.winfo_children():
+        _listen(child, command)
+
+
+class _Rows(tk.Frame):
+    def __init__(self, parent):
+        super().__init__(parent, bg=BG)
+        self.canvas = tk.Canvas(self, bg=BG, highlightthickness=0, bd=0)
+        self.bar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self._scroll_state)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.body = tk.Frame(self.canvas, bg=BG)
+        self.window = self.canvas.create_window(0, 0, window=self.body, anchor="nw")
+        self.body.bind("<Configure>", lambda _: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self.window, width=e.width))
+        top = self.winfo_toplevel()
+        self.wheel_bind = top.bind("<MouseWheel>", self._wheel, add="+")
+        self.bind("<Destroy>", lambda e: top.unbind("<MouseWheel>", self.wheel_bind) if e.widget is self else None)
+
+    def _scroll_state(self, start, end):
+        if float(start) > 0.0 or float(end) < 1.0:
+            self.bar.pack(side="right", fill="y")
+        else:
+            self.bar.pack_forget()
+        self.bar.set(start, end)
+
+    def _wheel(self, event):
+        node = self.winfo_containing(event.x_root, event.y_root)
+        while node is not None:
+            if node is self:
+                if self.bar.winfo_ismapped():
+                    self.canvas.yview_scroll(-int(event.delta / 120) or (-1 if event.delta > 0 else 1), "units")
+                return
+            node = node.master
+
+    def clear(self):
+        for child in self.body.winfo_children():
+            child.destroy()
+
+
+def _start_hotkey(events, stopped):
+    """Own the Windows hotkey queue in this thread. Never intercept game input."""
+    from ctypes import windll
+    user32 = windll.user32
+    registered = user32.RegisterHotKey(None, 1, 0x4000 | 0x0002 | 0x0004, 0x78)  # Ctrl+Shift+F9
+    if not registered:
+        return
+    try:
+        events.put("enabled")
+        msg = wintypes.MSG()
+        while not stopped.wait(0.08):
+            while user32.PeekMessageW(ctypes.byref(msg), None, 0x0312, 0x0312, 1):
+                events.put("toggle")
+    finally:
+        user32.UnregisterHotKey(None, 1)
+
+
+class Overlay:
+    def __init__(self, root, store, on_setup=None):
+        self.root, self.store, self.on_setup = root, store, on_setup
+        self.roster = []
+        self.previous_roster = []
+        self.finished = set()
+        self.manual = []
+        self.tab = "lobby"
+        self.pin = tk.BooleanVar(root, value=True)
+        self.query = tk.StringVar(root)
+        self.source = tk.StringVar(root, value="Ожидание данных лобби")
+        self.departures = deque()
+        self.alert_player = None
+        self.open_report = None
+        self.open_report_id = None
+        self.hotkeys = queue.SimpleQueue()
+        self.stopped = threading.Event()
+        root.title("Civilization V · Журнал лобби")
+        icon = (Path(sys._MEIPASS) / "lobby.ico" if getattr(sys, "frozen", False)
+                else Path(__file__).resolve().parents[1] / "packaging" / "lobby.ico")
+        if os.name == "nt" and icon.is_file():
+            root.iconbitmap(default=str(icon))
+        root.configure(bg=BG)
+        root.minsize(396, 305)
+        width, height = 468, min(510, max(340, root.winfo_screenheight() - 120))
+        root.geometry(f"{width}x{height}+{max(0, root.winfo_screenwidth() - width - 34)}+60")
+        root.attributes("-topmost", True)
+        header = tk.Frame(root, bg=BG)
+        header.pack(fill="x", padx=16, pady=(12, 7))
+        tk.Label(header, text="Журнал лобби", fg=INK, bg=BG, font=("Georgia", 19)).pack(side="left")
+        tk.Checkbutton(header, text="Поверх окон", variable=self.pin, command=self._pin,
+                       bg=BG, fg=MUTED, activebackground=BG, activeforeground=INK,
+                       selectcolor=SURFACE, font=(FONT, 9), bd=0, highlightthickness=0).pack(side="right")
+        tabs = tk.Frame(root, bg=BG)
+        tabs.pack(fill="x", padx=16)
+        self.lobby_button = _button(tabs, "Лобби", lambda: self._switch("lobby"))
+        self.lobby_button.pack(side="left")
+        self.journal_button = _button(tabs, "История", lambda: self._switch("journal"))
+        self.journal_button.pack(side="left", padx=5)
+        self.pending_button = _button(tabs, "Выходы", lambda: self._switch("pending"))
+        self.pending_button.pack(side="right")
+        self.search_box = tk.Frame(root, bg=BG)
+        _label(self.search_box, "Ник или SteamID", 9, MUTED).pack(side="left", padx=(0, 8))
+        self.search_entry = _entry(self.search_box, textvariable=self.query)
+        self.search_entry.pack(side="left", fill="x", expand=True, ipady=3)
+        self.query.trace_add("write", lambda *_: self._render())
+        bottom = tk.Frame(root, bg=BG)
+        bottom.pack(side="bottom", fill="x", padx=16, pady=(0, 10))
+        tk.Frame(bottom, bg=LINE, height=1).pack(fill="x", pady=(0, 7))
+        self.source_label = _label(bottom, "", 9, MUTED, textvariable=self.source, justify="left")
+        self.source_label.pack(fill="x", pady=(0, 7))
+        bottom.bind("<Configure>", lambda e: self.source_label.configure(wraplength=max(280, e.width - 8)))
+        actions = tk.Frame(bottom, bg=BG)
+        actions.pack(fill="x")
+        self.add_button = _button(actions, "Добавить игрока", self._add, True)
+        self.add_button.pack(side="left")
+        if on_setup:
+            _button(actions, "Подключение игры", on_setup).pack(side="right")
+        self.rows = _Rows(root)
+        self.rows.pack(fill="both", expand=True, padx=16, pady=9)
+        self.alert = tk.Frame(root, bg=SURFACE, padx=9, pady=7, highlightbackground=GOLD, highlightthickness=1)
+        self.root.bind("<Control-f>", self._focus_search)
+        root.bind("<Destroy>", lambda e: self.stopped.set() if e.widget is root else None, add="+")
+        if os.name == "nt":
+            threading.Thread(target=_start_hotkey, args=(self.hotkeys, self.stopped), daemon=True).start()
+            root.after(150, self._hotkey_tick)
+        self._render()
+
+    def _pin(self):
+        self.root.attributes("-topmost", self.pin.get())
+
+    def _hotkey_tick(self):
+        while not self.hotkeys.empty():
+            event = self.hotkeys.get()
+            if event == "enabled":
+                self.root.title("Civilization V · Журнал лобби · Ctrl+Shift+F9")
+            elif self.root.state() in ("iconic", "withdrawn"):
+                self.root.deiconify()
+                self.root.lift()
+            else:
+                self.root.iconify()
+        self.root.after(150, self._hotkey_tick)
+
+    def _focus_search(self, _event):
+        self._switch("journal")
+        self.search_entry.focus_set()
+        return "break"
+
+    def set_source(self, text):
+        if self.source.get() != text:
+            self.source.set(text)
+
+    def set_roster(self, players):
+        players = [dict(p) for p in players if p.get("name")]
+        if self.previous_roster or players != self.roster:
+            if self.previous_roster:
+                self.previous_roster = []
+                self.finished.clear()
+            self.roster = players
+            self._render()
+
+    def end_roster(self, remember=True):
+        self.previous_roster = self._players() if remember else []
+        self.roster = []
+        self.manual = []
+        self.finished.clear()
+        self._render()
+
+    def _players(self):
+        players = list(self.roster)
+        keys = {player_id(p["name"], p.get("steam_id"))[0] for p in players}
+        for candidate in self.manual:
+            key, _, _ = player_id(candidate["name"], candidate.get("steam_id"))
+            if key not in keys:
+                keys.add(key)
+                players.append(candidate)
+        return players
+
+    def _switch(self, tab):
+        if self.tab != tab:
+            self.rows.canvas.yview_moveto(0)
+        self.tab = tab
+        self._render()
+
+    def _render(self):
+        players = self._players()
+        pending = self.store.pending()
+        self.lobby_button.configure(text=f"Лобби · {len(players)}")
+        self.pending_button.configure(text=f"Выходы · {len(pending)}" if pending else "Выходы")
+        for button, tab in [(self.lobby_button, "lobby"), (self.journal_button, "journal"), (self.pending_button, "pending")]:
+            selected = tab == self.tab
+            button.configure(bg=GOLD if selected else RAISED, fg=DARK if selected else INK)
+        self.add_button.configure(text="Записать результат" if self.tab == "journal" else "Добавить игрока")
+        if self.tab == "journal":
+            self.search_box.pack(fill="x", padx=16, pady=(9, 0), before=self.rows)
+        else:
+            self.search_box.pack_forget()
+        self.rows.clear()
+        if self.tab == "lobby":
+            if not players and not self.previous_roster:
+                self._empty("Лобби пока пусто", "Подключите игру для автоматического списка или добавьте игрока вручную.")
+            for p in players:
+                profile = self.store.lookup(p["name"], p.get("steam_id"))
+                self._player_row(p, profile)
+            if self.previous_roster:
+                _label(self.rows.body, "Последний состав матча", 11, GOLD, bold=True).pack(fill="x", pady=(4, 5))
+                for player in self.previous_roster:
+                    profile = self.store.lookup(player["name"], player.get("steam_id"))
+                    self._player_row(player, profile, previous=True)
+        elif self.tab == "journal":
+            found = self.store.search(self.query.get().strip())
+            if not found:
+                if self.query.get().strip():
+                    self._empty("Совпадений нет", "Проверьте написание ника или SteamID.")
+                else:
+                    self._empty("История пока пуста", "Здесь появятся игроки, для которых вы записали результат.")
+            for profile in found:
+                self._player_row(profile, profile)
+        else:
+            if not pending:
+                self._empty("Все выходы разобраны", "Здесь появятся выходы, для которых ещё нужно выбрать отметку.")
+            for p in pending:
+                row = tk.Frame(self.rows.body, bg=SURFACE, padx=10, pady=6)
+                row.pack(fill="x", pady=(0, 4))
+                _button(row, "Разобрать", lambda item=p: self._report(item)).pack(side="right")
+                _label(row, _display_name(p["name"]), 11, bold=True).pack(fill="x", expand=True)
+                _label(row, p.get("date") or "Выход из игры", 9, MUTED).pack(fill="x")
+
+    def _empty(self, title, hint):
+        box = tk.Frame(self.rows.body, bg=SURFACE, padx=16, pady=17)
+        box.pack(fill="x")
+        _label(box, title, 12, bold=True).pack(fill="x")
+        _label(box, hint, 10, MUTED, justify="left", wraplength=322).pack(fill="x", pady=(4, 0))
+
+    def _mark_stayed(self, player):
+        key = player_id(player["name"], player.get("steam_id"))[0]
+        if key in self.finished or player not in self.previous_roster:
+            return
+        try:
+            self.store.record(player["name"], player.get("steam_id"), "stayed", "")
+        except (sqlite3.Error, OSError, ValueError) as error:
+            messagebox.showerror("Не удалось сохранить отметку", str(error), parent=self.root)
+            return
+        self.finished.add(key)
+        self._render()
+
+    def _player_row(self, player, profile, previous=False):
+        row = tk.Frame(self.rows.body, bg=SURFACE, padx=10, pady=7, takefocus=1,
+                       highlightthickness=1, highlightcolor=GOLD, highlightbackground=SURFACE)
+        row.pack(fill="x", pady=(0, 4))
+        status = (profile or {}).get("status")
+        label, fg, bg = STATES.get(status, ("Без отметки", MUTED, RAISED))
+        right = tk.Frame(row, bg=SURFACE)
+        right.pack(side="right", padx=(4, 0))
+        tk.Label(right, text=label, fg=fg, bg=bg, font=(FONT, 9, "bold"), padx=6, pady=3).pack(anchor="e")
+        if previous and player_id(player["name"], player.get("steam_id"))[0] not in self.finished:
+            _button(right, "Отметить «Остался»", lambda: self._mark_stayed(player)).pack(anchor="e", pady=(4, 0))
+        _label(row, _display_name(player["name"]), 11, bold=True).pack(fill="x")
+        details = []
+        if profile:
+            details.append(f"Ливов {profile['leaver_count']}/{profile['count']}")
+        if player in self.manual:
+            details.append("Добавлен вручную")
+        if not details:
+            details.append("SteamID" if player.get("steam_id") else "По нику")
+        _label(row, "  ·  ".join(details), 9, MUTED).pack(fill="x")
+        command = lambda: self._detail(player)
+        _listen(row, command)
+        row.bind("<Return>", lambda _: command())
+        row.bind("<space>", lambda _: command())
+
+    def _dialog(self, title):
+        dialog = tk.Toplevel(self.root)
+        dialog.withdraw()
+        dialog.title(title)
+        dialog.configure(bg=BG)
+        dialog.attributes("-topmost", self.pin.get())
+        if self.root.state() == "normal":
+            dialog.transient(self.root)
+        return dialog
+
+    def _place(self, dialog, width=413, height=None):
+        dialog.update_idletasks()
+        height = height or dialog.winfo_reqheight()
+        x = self.root.winfo_x() + self.root.winfo_width() - width if self.root.state() == "normal" else self.root.winfo_screenwidth() - width - 34
+        y = self.root.winfo_y() + 40 if self.root.state() == "normal" else 100
+        x = min(max(0, x), max(0, dialog.winfo_screenwidth() - width - 16))
+        y = min(max(0, y), max(0, dialog.winfo_screenheight() - height - 90))
+        dialog.geometry(f"{width}x{height}+{x}+{y}")
+        dialog.minsize(min(width, 370), min(height, 310))
+        dialog.deiconify()
+        dialog.lift()
+
+    def _add(self):
+        dialog = self._dialog("Добавить игрока" if self.tab != "journal" else "Записать результат")
+        body = tk.Frame(dialog, bg=BG, padx=16, pady=14)
+        body.pack(fill="both", expand=True)
+        _label(body, "Ник игрока", 10, bold=True).pack(fill="x")
+        name_entry = _entry(body)
+        name_entry.pack(fill="x", ipady=4, pady=(3, 10))
+        _label(body, "SteamID64, если известен", 10, bold=True).pack(fill="x")
+        steam_entry = _entry(body)
+        steam_entry.pack(fill="x", ipady=4, pady=(3, 3))
+        _label(body, "Без SteamID одинаковые ники будут совпадать.", 9, MUTED).pack(fill="x")
+        error = _label(body, "", 9, "#ffd0c3")
+        error.pack(fill="x")
+        journal = self.tab == "journal"
+
+        def accept():
+            try:
+                _, name, sid = player_id(name_entry.get(), steam_entry.get())
+            except ValueError as exc:
+                error.configure(text=str(exc), wraplength=355)
+                return
+            player = {"name": name, "steam_id": sid or None}
+            if journal:
+                dialog.destroy()
+                self._editor(player)
+            else:
+                if player not in self.manual and player not in self.roster:
+                    self.manual.append(player)
+                dialog.destroy()
+                self._switch("lobby")
+        _button(body, "Дальше" if journal else "Добавить в лобби", accept, True).pack(anchor="e", pady=(4, 0))
+        self._place(dialog)
+        name_entry.focus_set()
+        dialog.bind("<Return>", lambda _: accept())
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
+
+    def _detail(self, player):
+        dialog = self._dialog("Карточка игрока")
+        body = tk.Frame(dialog, bg=BG, padx=14, pady=12)
+        body.pack(fill="both", expand=True)
+        _label(body, _display_name(player["name"]), 15, bold=True).pack(fill="x")
+        _label(body, player.get("steam_id") or "По нику · одинаковые ники совпадают", 9, MUTED).pack(fill="x")
+        actions = tk.Frame(body, bg=BG)
+        actions.pack(fill="x", pady=10)
+        _button(actions, "Записать результат", lambda: self._editor(player, on_saved=history), True).pack(side="left")
+        if player in self.manual:
+            def remove():
+                if player in self.manual:
+                    self.manual.remove(player)
+                dialog.destroy()
+                self._render()
+            _button(actions, "Убрать из лобби", remove).pack(side="right")
+        rows = _Rows(body)
+        rows.pack(fill="both", expand=True)
+
+        def history():
+            if not dialog.winfo_exists():
+                return
+            rows.clear()
+            profile = self.store.lookup(player["name"], player.get("steam_id"))
+            entries = self.store.history(profile["key"]) if profile else []
+            if not entries:
+                _label(rows.body, "У этого игрока ещё нет записей.", 10, MUTED).pack(fill="x", pady=8)
+            for item in entries:
+                row = tk.Frame(rows.body, bg=SURFACE, padx=9, pady=7)
+                row.pack(fill="x", pady=(0, 5))
+                title, fg, _ = STATES.get(item["status"], ("Без отметки", INK, SURFACE))
+                _button(row, "Исправить", lambda entry=item: self._editor(player, entry=entry, on_saved=history)).pack(side="right")
+                _label(row, title, 10, fg, True).pack(fill="x")
+                _label(row, str(item["date"]), 9, MUTED).pack(fill="x")
+                if item.get("note"):
+                    _label(row, item["note"], 10, justify="left", wraplength=245).pack(fill="x", pady=(3, 0))
+        history()
+        self._place(dialog, height=376)
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
+
+    def notify_departure(self, player):
+        self._render()
+        if player["id"] in (self.open_report_id, (self.alert_player or {}).get("id")) or any(
+                item["id"] == player["id"] for item in self.departures):
+            return
+        self.departures.append(dict(player))
+        self._next_report()
+
+    def _next_report(self):
+        if self.open_report is not None or self.alert_player is not None:
+            return
+        pending_ids = {p["id"] for p in self.store.pending()}
+        while self.departures:
+            player = self.departures.popleft()
+            if player["id"] in pending_ids:
+                self._show_alert(player)
+                return
+
+    def _hide_alert(self):
+        self.alert.pack_forget()
+        for child in self.alert.winfo_children():
+            child.destroy()
+        self.alert_player = None
+
+    def _show_alert(self, player):
+        # This card is part of the existing panel. Game events never create, raise
+        # or focus a native window, including when the panel has been minimized.
+        self.alert_player = player
+        header = tk.Frame(self.alert, bg=SURFACE)
+        header.pack(fill="x")
+        _button(header, "Подробнее", lambda: self._report(player)).pack(side="right")
+        _label(header, "Игрок вышел из матча", 9, GOLD, True).pack(fill="x")
+        _label(header, _display_name(player["name"]), 12, bold=True).pack(fill="x")
+        actions = tk.Frame(self.alert, bg=SURFACE)
+        actions.pack(fill="x", pady=(5, 0))
+
+        def finish(status):
+            if self.alert_player is None or self.alert_player["id"] != player["id"]:
+                return
+            if status:
+                try:
+                    self.store.resolve(player["id"], status, "")
+                except (sqlite3.Error, OSError, ValueError) as error:
+                    messagebox.showerror("Не удалось сохранить отметку", str(error), parent=self.root)
+                    return
+            self._hide_alert()
+            self._render()
+            self._next_report()
+
+        _button(actions, "Ливер", lambda: finish("leaver")).pack(side="left")
+        _button(actions, "По договорённости", lambda: finish("agreed")).pack(side="left", padx=5)
+        _button(actions, "Позже", lambda: finish(None)).pack(side="right")
+        self.alert.pack(fill="x", padx=16, pady=(7, 0), before=self.rows)
+
+    def _report(self, player):
+        if self.alert_player is not None and self.alert_player["id"] == player["id"]:
+            self._hide_alert()
+        if self.open_report is not None:
+            if player["id"] == self.open_report_id:
+                self.open_report.deiconify()
+                self.open_report.lift()
+                return
+            self.open_report.destroy()
+        self._editor(player, pending=True)
+
+    def _editor(self, player, entry=None, pending=False, on_saved=None):
+        title = "Игрок вышел из матча" if pending else ("Исправить запись" if entry else "Записать результат")
+        dialog = self._dialog(title)
+        body = tk.Frame(dialog, bg=BG, padx=16, pady=12)
+        body.pack(fill="both", expand=True)
+        _label(body, title, 10, GOLD, True).pack(fill="x")
+        _label(body, _display_name(player["name"]), 16, bold=True).pack(fill="x", pady=(1, 8))
+        selection = tk.StringVar(dialog, value=entry["status"] if entry else "")
+        controls = {}
+
+        def selected():
+            for code, button in controls.items():
+                active = selection.get() == code
+                button.configure(bg=STATES[code][2] if active else SURFACE,
+                                 fg=STATES[code][1] if active else MUTED,
+                                 text=("●   " if active else "○   ") + STATES[code][0])
+            save.configure(state="normal" if selection.get() else "disabled")
+
+        for code in (("agreed", "leaver") if pending else ("stayed", "agreed", "leaver")):
+            def choose(value=code):
+                selection.set(value)
+                selected()
+            button = _button(body, STATES[code][0], choose, anchor="w")
+            controls[code] = button
+            button.pack(fill="x", pady=(0, 3))
+        _label(body, "Заметка", 9, MUTED).pack(fill="x", pady=(7, 2))
+        note = tk.Text(body, height=2, wrap="word", font=(FONT, 10), fg=INK, bg=SURFACE,
+                       insertbackground=INK, relief="flat", padx=6, pady=4, highlightthickness=1,
+                       highlightcolor=GOLD, highlightbackground=LINE, undo=True)
+        note.pack(fill="x")
+        if entry:
+            note.insert("1.0", entry.get("note") or "")
+        footer = tk.Frame(body, bg=BG)
+        footer.pack(fill="x", pady=(10, 0))
+
+        def close():
+            dialog.destroy()
+
+        def write(action):
+            try:
+                if action == "dismiss":
+                    self.store.dismiss(player["id"])
+                else:
+                    status = selection.get()
+                    if not status:
+                        return
+                    value = note.get("1.0", "end-1c").strip()
+                    if pending:
+                        self.store.resolve(player["id"], status, value)
+                    elif entry:
+                        self.store.edit(entry["id"], status, value)
+                    else:
+                        self.store.record(player["name"], player.get("steam_id"), status, value)
+            except (sqlite3.Error, OSError, ValueError, KeyError) as error:
+                messagebox.showerror("Не удалось сохранить отметку", str(error), parent=dialog)
+                return
+            self._render()
+            close()
+            if on_saved:
+                on_saved()
+
+        save = _button(footer, "Сохранить", lambda: write("save"), True)
+        save.pack(side="right")
+        if pending:
+            _button(footer, "Позже", close).pack(side="left")
+            _button(footer, "Не учитывать", lambda: write("dismiss")).pack(side="left", padx=5)
+            self.open_report = dialog
+            self.open_report_id = player["id"]
+            def destroyed(event):
+                if event.widget is dialog and self.open_report is dialog:
+                    self.open_report = None
+                    self.open_report_id = None
+                    self.root.after_idle(self._next_report)
+            dialog.bind("<Destroy>", destroyed)
+        else:
+            _button(footer, "Отмена", close).pack(side="left")
+        selected()
+        dialog.bind("<Escape>", lambda _: close())
+        self._place(dialog)

@@ -1,0 +1,143 @@
+from pathlib import Path
+import tempfile
+import unittest
+
+from app.feed import Monitor, Tail, decode_line
+from app.setup import read_paths, save_paths
+from app.store import Store
+
+
+ID = "76561198000000111"
+OTHER = "76561198000000112"
+
+
+def line(kind="roster", phase="lobby", name="Маша", sid=ID, slot=1):
+    context = "LedgerLobby" if phase == "lobby" else "LedgerGame"
+    payload = "" if kind == "closed" else f"{slot},{sid},{name.encode().hex()}"
+    return f"[12.345] {context}: CIV5LN1|{kind}|{phase}|{payload}\r\n".encode()
+
+
+class Panel:
+    def __init__(self):
+        self.players = []
+        self.departures = []
+        self.last = []
+
+    def set_roster(self, players):
+        self.players = players
+
+    def end_roster(self, remember=True):
+        self.last = self.players if remember else []
+        self.players = []
+
+    def set_source(self, message):
+        self.source = message
+
+    def notify_departure(self, player):
+        self.departures.append(player)
+
+
+class Notes(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+        self.db = Store(self.directory / "notes.sqlite3")
+        self.addCleanup(self.db.close)
+        self.log = self.directory / "Lua.log"
+
+    def append(self, data):
+        with self.log.open("ab") as stream:
+            stream.write(data)
+
+    def test_observation_is_not_a_rating_and_resolution_is_idempotent(self):
+        first = self.db.queue("Маша", ID, "same")
+        self.assertIsNone(self.db.queue("Маша", ID, "same"))
+        self.assertEqual(self.db.search(), [])
+        self.db.resolve(first["id"], "agreed", "Потеряла столицу")
+        self.db.resolve(first["id"], "leaver", "duplicate")
+        self.assertEqual(self.db.lookup("New name", ID)["status"], "agreed")
+        self.assertEqual(self.db.pending(), [])
+        self.db.record("New name", ID, "stayed", "")
+        self.db.edit(first["id"], "leaver", "Исправлено")
+        p = self.db.lookup("Another name", ID)
+        self.assertEqual((p["count"], p["leaver_count"], p["status"]), (2, 1, "stayed"))
+        self.assertEqual(self.db.history(p["key"])[-1]["note"], "Исправлено")
+        self.assertIsNone(self.db.lookup("New name", OTHER))
+
+    def test_name_only_is_separate_and_notes_survive_restart(self):
+        self.db.record("Alex", None, "leaver", "")
+        self.db.record("Alex", ID, "agreed", "")
+        with self.assertRaises(ValueError):
+            self.db.record("Alex", "123", "stayed", "")
+        self.assertEqual(self.db.lookup("Alex")["status"], "leaver")
+        self.assertEqual(self.db.lookup("Alex", ID)["status"], "agreed")
+        pending = self.db.queue("Bob", None, "session/7")
+        other = Store(self.directory / "notes.sqlite3")
+        try:
+            self.assertEqual(len(other.search("alex")), 2)
+            self.assertEqual(other.pending()[0]["id"], pending["id"])
+            other.dismiss(pending["id"])
+        finally:
+            other.close()
+        self.assertIsNone(self.db.lookup("Bob"))
+        self.assertFalse(self.db.pending())
+
+    def test_reverse_context_does_not_forge_game_events(self):
+        self.assertIsNone(decode_line(line("left", "lobby")))
+        self.assertIsNone(decode_line(line("left", "game").replace(b"LedgerGame", b"LedgerLobby")))
+        self.assertIsNone(decode_line(b"Chat: " + line("left", "game")))
+        self.assertIsNone(decode_line(line().replace(ID.encode(), b"5000")))
+        self.assertIsNone(decode_line(line() + line()))
+        self.assertEqual(decode_line(line(name="A\nB")).players[0]["name"], "A B")
+        self.assertEqual(decode_line(line(sid="-")).players[0]["steam_id"], None)
+        self.assertIsNone(decode_line(line().rstrip() + b";1,-,41"))
+
+    def test_tail_attachment_partial_lines_truncation_and_regrowth(self):
+        self.log.write_bytes(line("left", "game"))
+        reader = Tail(self.log)
+        self.assertEqual(reader.poll()[1], [])
+        data = line(name="Пётр")
+        self.append(data[:-5])
+        self.assertEqual(reader.poll()[1], [])
+        self.append(data[-5:])
+        _, events = reader.poll()
+        self.assertEqual(events[0][1].players[0]["name"], "Пётр")
+        self.log.write_bytes(line(phase="game", name="B") * 5)
+        reset, new = reader.poll()
+        self.assertTrue(reset)
+        self.assertEqual(len(new), 5)
+        self.assertNotEqual(events[0][0], new[0][0])
+        self.log.unlink()
+        self.assertTrue(reader.poll()[0])
+        self.log.write_bytes(line())
+        self.assertEqual(len(reader.poll()[1]), 1)
+
+    def test_lobby_to_match_to_next_lobby(self):
+        panel = Panel()
+        monitor = Monitor(self.log, self.db, panel, "waiting")
+        monitor.poll()
+        self.append(line() + line("closed", "lobby") + line(phase="game"))
+        monitor.poll()
+        self.assertEqual(panel.players[0]["steam_id"], ID)
+        self.assertFalse(panel.departures)
+        self.append(line("left", "game") + line("closed", "game"))
+        monitor.poll()
+        self.assertFalse(panel.players)
+        self.assertTrue(panel.last)
+        item, = panel.departures
+        self.db.resolve(item["id"], "leaver", "")
+        self.append(line(name="Новый ник"))
+        monitor.poll()
+        self.assertEqual(self.db.lookup(panel.players[0]["name"], panel.players[0]["steam_id"])["status"],
+                         "leaver")
+        self.assertEqual(len(panel.departures), 1)
+
+    def test_settings_round_trip_uses_chosen_profile(self):
+        paths = {"game": str(self.directory / "Civ"), "user": str(self.directory / "Профиль"), "connected": True}
+        save_paths(self.directory, paths)
+        self.assertEqual(read_paths(self.directory), paths)
+
+
+if __name__ == "__main__":
+    unittest.main()
