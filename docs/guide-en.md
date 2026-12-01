@@ -1,19 +1,19 @@
 # Civ V Lobby Notes · Quick guide
 
-Keep the panel open while you play. It remembers the outcomes you record for each player and shows them when you host or join another lobby. Version 1.1 opens a compact panel in the upper-right corner. The full-journal examples below show sample players and simulated game events.
+Start Civ V as usual. Lobby Notes starts in the Windows tray and shows the marks you saved when you host or join a multiplayer lobby. The screenshots below use sample players and simulated game events.
 
 ![Version 1.1 compact panel with three example players and their personal marks](screenshots/compact-panel.png)
 
-Version 1.1.1 adds a **Civ V Lobby Notes** icon in the Windows notification area. Click **×** to hide the panel and keep tracking. Click the icon to reopen it or right-click → **Выйти** to quit. If the icon appears under **^**, drag it beside the clock to keep it visible.
+Click the **Civ V Lobby Notes** icon beside the clock to open the panel beside that icon. If Windows puts it under **^**, click it there or drag it beside the clock. Click **×** to hide the panel and keep tracking. Right-click the icon and choose **Выйти** to quit tracking until the next time you launch the game.
 
 [Download the illustrated guide to the v1.0 full journal (PDF)](https://github.com/Alcray/civ5-lobby-notes/releases/download/v1.0.0/Civ-V-Lobby-Notes-Guide.pdf)
 
-## 1. Install and open the corner panel
+## 1. Install and see marks in a lobby
 
-Run **CivVLobbyNotes-Setup.exe** and click **Установить** (Install). Setup finds the Steam and profile folders, connects the game, and opens the corner panel. If Civ V is running, setup waits for the game to exit before connecting. In that case, open **Civ V Lobby Notes** from Start before the next match. [Download the installer](https://github.com/Alcray/civ5-lobby-notes/releases/latest)
+Run **CivVLobbyNotes-Setup.exe** and click **Установить** (Install). Setup finds the Steam and profile folders and connects the game. If Civ V is running, it finishes connecting after you exit. A small helper starts at Windows sign-in and watches for Civ V, whether you launch it from Steam or a shortcut. [Download the installer](https://github.com/Alcray/civ5-lobby-notes/releases/latest)
 
-1. Keep the panel open and start Civ V in windowed or borderless mode. Host or join a multiplayer lobby. **Лобби · подключено** (Lobby connected) means the roster is arriving. Allow about 12 seconds for a refresh.
-2. Click **Журнал** to expand the panel or **В угол** to return it to the corner. The corner shows up to four players and puts players whose latest mark is **Ливер** first. **Все игроки** opens the whole roster.
+1. Use windowed or borderless mode and host or join a multiplayer lobby. As soon as Civ V reports another player, a 15-second preview beside the tray shows your saved marks and keeps keyboard focus in the game. The preview appears once per lobby. If the overlay starts after you join, the game's next roster update normally arrives within 12 seconds.
+2. Click the tray icon whenever you want to interact with the list. The compact panel shows up to four players and puts players whose latest mark is **Ливер** first. **Все игроки** opens the whole roster. Click **Журнал** for the full journal or **К значку** to return to the compact view.
 3. If setup couldn't locate your installation, open **Журнал → Подключение игры**. Choose the game folder containing **Assets** and the profile folder containing **config.ini**. Close Civ V, then click **Подключить / обновить** (Connect / update).
 
 ![Connection dialog with the game and profile folders and the connect button](screenshots/01-connect.png)

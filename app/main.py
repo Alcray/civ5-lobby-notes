@@ -79,25 +79,26 @@ def main_window(only_if_idle=False, start_in_tray=False):
         from app.tray import TrayIcon
         tray_commands = queue.SimpleQueue()
         icon = resources().parent / ("lobby.ico" if getattr(sys, "frozen", False) else "packaging/lobby.ico")
-        tray = TrayIcon(icon, tray_commands.put)
+        def queue_tray_command(command):
+            tray_commands.put((command, tray.last_anchor))
+        tray = TrayIcon(icon, queue_tray_command)
         tray.start()
         def close_panel():
             if tray.registered:
-                root.withdraw()
+                ui.hide()
             else:
                 root.destroy()
         root.protocol("WM_DELETE_WINDOW", close_panel)
         def handle_tray():
             while not tray_commands.empty():
-                command = tray_commands.get()
+                command, anchor = tray_commands.get()
                 if command == "quit":
                     root.destroy()
                     return
                 if command == "show":
-                    root.deiconify()
-                    root.lift()
+                    ui.show_at_tray(anchor)
                 elif command == "hide":
-                    root.withdraw()
+                    ui.hide()
             root.after(100, handle_tray)
         root.after(100, handle_tray)
     monitor = None
@@ -111,7 +112,8 @@ def main_window(only_if_idle=False, start_in_tray=False):
             waiting = "Журнал → Подключение игры"
         else:
             waiting = "Ожидание сетевого лобби или матча"
-        monitor = Monitor(Path(paths["user"]) / "Logs/Lua.log", store, ui, waiting)
+        monitor = Monitor(Path(paths["user"]) / "Logs/Lua.log", store, ui, waiting,
+                          on_lobby_ready=lambda: ui.show_at_tray(passive=True))
         monitor.poll()
     change_paths(paths)
     def poll():
@@ -130,9 +132,7 @@ def main_window(only_if_idle=False, start_in_tray=False):
             root.destroy()
             return
         if not start_in_tray or tray is None:
-            root.deiconify()
-        elif not tray.registered and safe_to_show():
-            root.deiconify()
+            ui.show_at_tray()
         root.mainloop()
     finally:
         if tray is not None:

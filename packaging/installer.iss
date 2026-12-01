@@ -3,7 +3,7 @@
   #error Pass the PyInstaller onedir directory as /DBundle=<path>
 #endif
 #ifndef AppVersion
-  #define AppVersion "1.1.1"
+  #define AppVersion "1.2.0"
 #endif
 
 [Setup]
@@ -52,12 +52,16 @@ Source: "{#Bundle}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs cre
 Name: "{group}\Civ V Lobby Notes"; Filename: "{app}\CivVLobbyNotes.exe"
 Name: "{userdesktop}\Civ V Lobby Notes"; Filename: "{app}\CivVLobbyNotes.exe"; Tasks: desktopicon
 
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Civ V Lobby Notes"; ValueData: """{app}\CivVLobbyWatcher.exe"""; Flags: uninsdeletevalue
+
 [Code]
 var
   AdvancedOptions: TNewCheckBox;
   ModPage: TInputFileWizardPage;
   CompletedModInstaller: String;
   SetupResult: Integer;
+  StoppedWatcher: String;
 
 procedure UpdateWelcomeButton;
 begin
@@ -175,6 +179,30 @@ begin
     Result := 'Не удалось завершить отложенное подключение оверлея. ' + Result;
 end;
 
+function StopWatcher(const Directory: String): String;
+var
+  Watcher: String;
+  Code: Integer;
+begin
+  Result := '';
+  Watcher := AddBackslash(Directory) + 'CivVLobbyWatcher.exe';
+  if not FileExists(Watcher) then Exit;
+  if not Exec(Watcher, '--stop', Directory, SW_HIDE, ewWaitUntilTerminated, Code) then
+    Result := SysErrorMessage(Code)
+  else if Code <> 0 then
+    Result := Format('Код завершения %d.', [Code]);
+  if Result = '' then StoppedWatcher := Watcher
+  else Result := 'Не удалось остановить помощник запуска Civ V Lobby Notes. ' + Result;
+end;
+
+procedure ResumeOnAbort;
+var
+  Code: Integer;
+begin
+  if (StoppedWatcher <> '') and FileExists(StoppedWatcher) then
+    Exec(StoppedWatcher, '', ExtractFileDir(StoppedWatcher), SW_HIDE, ewNoWait, Code);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   PreviousAppDir, AppExe: String;
@@ -186,6 +214,7 @@ begin
   if PreviousAppDir = '' then Exit;
   AppExe := AddBackslash(PreviousAppDir) + 'CivVLobbyNotes.exe';
   if FileExists(AppExe) then Result := CancelPending(AppExe);
+  if Result = '' then Result := StopWatcher(PreviousAppDir);
 end;
 
 procedure RegisterPreviousData(PreviousDataKey: Integer);
@@ -195,7 +224,7 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  AppExe: String;
+  AppExe, Watcher: String;
   ExitCode: Integer;
 begin
   if (CurStep <> ssPostInstall) and (CurStep <> ssDone) then Exit;
@@ -211,10 +240,22 @@ begin
       if not WizardSilent then
         MsgBox('Приложение установлено. Откройте Civ V Lobby Notes из меню «Пуск» и выберите «Подключение игры».', mbError, MB_OK);
     end;
-  end else if (CurStep = ssDone) and not WizardSilent and (SetupResult = 0) then begin
-    if not Exec(AppExe, '--start-if-idle', ExtractFileDir(AppExe), SW_SHOWNORMAL, ewNoWait, ExitCode) then
-      Log('Could not launch overlay: ' + SysErrorMessage(ExitCode));
+  end else if (CurStep = ssDone) and (SetupResult = 0) then begin
+    Watcher := ExpandConstant('{app}\CivVLobbyWatcher.exe');
+    if not Exec(Watcher, '', ExtractFileDir(Watcher), SW_HIDE, ewNoWait, ExitCode) then begin
+      SetupResult := 21;
+      Log('Could not launch game watcher: ' + SysErrorMessage(ExitCode));
+    end else
+      StoppedWatcher := '';
+    if not WizardSilent then
+      if not Exec(AppExe, '--start-in-tray', ExtractFileDir(AppExe), SW_HIDE, ewNoWait, ExitCode) then
+        Log('Could not launch tray overlay: ' + SysErrorMessage(ExitCode));
   end;
+end;
+
+procedure DeinitializeSetup;
+begin
+  ResumeOnAbort;
 end;
 
 function GetCustomSetupExitCode: Integer;
@@ -227,8 +268,15 @@ var
   ExitCode, Answer: Integer;
   AppExe, Error: String;
 begin
+  if CurUninstallStep = usPostUninstall then StoppedWatcher := '';
   if CurUninstallStep <> usUninstall then Exit;
   AppExe := ExpandConstant('{app}\CivVLobbyNotes.exe');
+  Error := StopWatcher(ExtractFileDir(AppExe));
+  if Error <> '' then begin
+    Log(Error);
+    if not UninstallSilent then MsgBox(Error, mbError, MB_OK);
+    Abort;
+  end;
   if UninstallSilent then begin
     if not Exec(AppExe, '--remove-bridge-quiet', ExtractFileDir(AppExe), SW_HIDE,
                 ewWaitUntilTerminated, ExitCode) then begin
@@ -259,4 +307,9 @@ begin
     if MsgBox('Оверлей не подтвердил отключение от игры. Всё равно удалить программу?',
        mbError, MB_YESNO or MB_DEFBUTTON2) <> IDYES then Abort;
   end;
+end;
+
+procedure DeinitializeUninstall;
+begin
+  ResumeOnAbort;
 end;

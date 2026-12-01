@@ -91,7 +91,8 @@ def icon_rect():
         return None
     item = _Identifier(size=ct.sizeof(_Identifier), guid=_GUID_VALUE)
     box = wt.RECT()
-    if shell.Shell_NotifyIconGetRect(ct.byref(item), ct.byref(box)) >= 0:
+    if (shell.Shell_NotifyIconGetRect(ct.byref(item), ct.byref(box)) >= 0
+            and box.left < box.right and box.top < box.bottom):
         return box.left, box.top, box.right, box.bottom
     return None
 
@@ -112,6 +113,7 @@ class TrayIcon:
         self.version4 = False
         self.hwnd = self.icon = self.instance = None
         self.class_atom = self.restart_message = 0
+        self.last_anchor = None
         self.wndproc = WNDPROC(self._dispatch)  # Keep Python callback alive with the window.
 
     def start(self):
@@ -153,10 +155,27 @@ class TrayIcon:
             user.SetTimer(self.hwnd, 1, 3000, None)
         return self.registered
 
-    def _menu(self, hwnd, position):
+    def _remember_anchor(self, position, keyboard=False):
+        rect = icon_rect()
         point = wt.POINT(ct.c_short(position & 0xffff).value,
                          ct.c_short((position >> 16) & 0xffff).value)
-        if not self.version4 or (point.x, point.y) == (-1, -1):
+        if not self.version4:
+            user.GetCursorPos(ct.byref(point))
+        if (point.x, point.y) == (-1, -1) or (keyboard and not position):
+            self.last_anchor = rect
+        elif rect and rect[0] <= point.x < rect[2] and rect[1] <= point.y < rect[3]:
+            self.last_anchor = rect
+        else:
+            # Explorer can report the overflow arrow after the flyout has closed.
+            self.last_anchor = (point.x, point.y, point.x + 1, point.y + 1)
+        return self.last_anchor
+
+    def _menu(self, hwnd, position):
+        anchor = self._remember_anchor(position)
+        if anchor:
+            point = wt.POINT((anchor[0] + anchor[2]) // 2, (anchor[1] + anchor[3]) // 2)
+        else:
+            point = wt.POINT()
             user.GetCursorPos(ct.byref(point))
         menu = user.CreatePopupMenu()
         if not menu:
@@ -167,7 +186,10 @@ class TrayIcon:
             user.AppendMenuW(menu, 0x800, 0, None)  # MF_SEPARATOR
             user.AppendMenuW(menu, 0, 3, "Выйти")
             user.SetForegroundWindow(hwnd)
-            user.TrackPopupMenuEx(menu, 0x02, point.x, point.y, hwnd, None)  # TPM_RIGHTBUTTON
+            # Return the command directly to preserve the location of this menu.
+            command = user.TrackPopupMenuEx(menu, 0x102, point.x, point.y, hwnd, None)
+            if command in COMMANDS:
+                self.emit(COMMANDS[command])
             user.PostMessageW(hwnd, 0, 0, 0)  # Standard notification-menu dismissal.
             shell.Shell_NotifyIconW(NIM_SETFOCUS, ct.byref(self._data()))
         finally:
@@ -181,11 +203,13 @@ class TrayIcon:
         if message == WM_COMMAND:
             command = COMMANDS.get(wparam & 0xffff)
             if command:
+                self.last_anchor = None  # A second launch has no click location.
                 self.emit(command)
             return 0
         if message == CALLBACK_MESSAGE:
             event = lparam & 0xffff
             if event in (NIN_SELECT, NIN_KEYSELECT) or (not self.version4 and event == 0x202):
+                self._remember_anchor(wparam, keyboard=event == NIN_KEYSELECT)
                 self.emit("show")
             elif event == WM_CONTEXTMENU or (not self.version4 and event == 0x205):
                 self._menu(hwnd, wparam)

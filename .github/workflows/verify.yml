@@ -61,7 +61,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'One-click installation did not connect the fixture' }
           $program = Join-Path $env:LOCALAPPDATA 'Programs/CivVLobbyNotes'
           $exe = Join-Path $program 'CivVLobbyNotes.exe'
-          $result = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS' -WindowStyle Hidden -Wait -PassThru
+          $result = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS' -WindowStyle Hidden -PassThru
+          if (-not $result.WaitForExit(90000)) { throw 'Setup timed out' }
           if ($result.ExitCode) { throw "Setup exit $($result.ExitCode)" }
           python tests/installer_fixture.py connected
           if ($LASTEXITCODE) { throw 'Setup did not connect the fixture' }
@@ -73,3 +74,9 @@ jobs:
           python tests/installer_fixture.py removed
           if ($LASTEXITCODE) { throw 'Uninstall did not restore the fixture' }
           python -c "from pathlib import Path; from app.store import Store; import os; db=Store(Path(os.environ['LOCALAPPDATA'])/'CivVLobbyNotes'/'notes.sqlite3'); assert db.lookup('Example')['status']=='stayed'; db.close()"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.release != ''
+        with:
+          name: installed-tray-panel
+          path: tray-panel.png
+          if-no-files-found: error

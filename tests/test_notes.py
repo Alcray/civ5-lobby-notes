@@ -1,6 +1,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import Mock
 
 from app.feed import Monitor, Tail, decode_line
 from app.setup import read_paths, save_paths
@@ -137,6 +138,51 @@ class Notes(unittest.TestCase):
         paths = {"game": str(self.directory / "Civ"), "user": str(self.directory / "Профиль"), "connected": True}
         save_paths(self.directory, paths)
         self.assertEqual(read_paths(self.directory), paths)
+
+    def test_lobby_presentation_waits_for_first_player_and_respects_dismissal(self):
+        panel = Panel()
+        shown = []
+        monitor = Monitor(self.log, self.db, panel, "waiting",
+                          lambda: shown.append(panel.players[0]["name"]))
+        monitor.poll()
+        empty = b"[12.34] LedgerLobby: CIV5LN1|roster|lobby|\r\n"
+        self.append(empty)
+        monitor.poll()
+        self.assertFalse(shown)
+        self.append(line(name="Ada"))
+        monitor.poll()
+        self.assertEqual(shown, ["Ada"])
+        self.append(empty + line(name="Ada") + line(name="Renamed"))
+        monitor.poll()
+        monitor.seen -= 55
+        monitor.poll()
+        self.append(line(name="Renamed"))
+        monitor.poll()
+        self.assertEqual(shown, ["Ada"])
+        self.append(line("closed", "lobby") + line(name="Lin"))
+        monitor.poll()
+        self.assertEqual(shown, ["Ada", "Lin"])
+
+    def test_departed_lobby_in_same_poll_is_not_presented(self):
+        panel = Panel()
+        shown = []
+        monitor = Monitor(self.log, self.db, panel, "waiting", lambda: shown.append(True))
+        monitor.poll()
+        self.append(line() + line("closed", "lobby") + line(phase="game"))
+        monitor.poll()
+        self.assertFalse(shown)
+
+    def test_direct_match_transition_closes_preview_and_reloads_unchanged_players(self):
+        panel = Panel()
+        panel.end_roster = Mock(wraps=panel.end_roster)
+        monitor = Monitor(self.log, self.db, panel, "waiting")
+        monitor.poll()
+        self.append(line())
+        monitor.poll()
+        self.append(line(phase="game"))
+        monitor.poll()
+        panel.end_roster.assert_called_once_with(remember=False)
+        self.assertEqual(panel.players[0]["steam_id"], ID)
 
 
 if __name__ == "__main__":

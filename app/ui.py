@@ -10,9 +10,11 @@ import tkinter as tk
 import unicodedata
 from collections import deque
 from ctypes import wintypes
+from itertools import islice
 from pathlib import Path
 from tkinter import messagebox, ttk
 
+from . import flyout
 from .store import player_id
 
 
@@ -124,30 +126,6 @@ def _start_hotkey(events, stopped):
         user32.UnregisterHotKey(None, 1)
 
 
-def _work_area(root):
-    """Use the game's monitor when it is foreground, or the panel's current monitor."""
-    if os.name == "nt":
-        user = ctypes.windll.user32
-
-        class MonitorInfo(ctypes.Structure):
-            _fields_ = [("size", wintypes.DWORD), ("monitor", wintypes.RECT),
-                        ("work", wintypes.RECT), ("flags", wintypes.DWORD)]
-
-        user.GetForegroundWindow.restype = wintypes.HWND
-        foreground = user.GetForegroundWindow()
-        title = ctypes.create_unicode_buffer(256)
-        user.GetWindowTextW(wintypes.HWND(foreground), title, len(title))
-        hwnd = root.winfo_id() if root.winfo_ismapped() else foreground
-        if title.value.startswith("Sid Meier's Civilization V ("):
-            hwnd = foreground
-        user.MonitorFromWindow.restype = wintypes.HANDLE
-        monitor = user.MonitorFromWindow(wintypes.HWND(hwnd), 2)  # MONITOR_DEFAULTTONEAREST
-        info = MonitorInfo(size=ctypes.sizeof(MonitorInfo))
-        if user.GetMonitorInfoW(wintypes.HANDLE(monitor), ctypes.byref(info)):
-            return info.work.left, info.work.top, info.work.right, info.work.bottom
-    return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
-
-
 class Overlay:
     def __init__(self, root, store, on_setup=None):
         self.root, self.store, self.on_setup = root, store, on_setup
@@ -167,6 +145,9 @@ class Overlay:
         self.stopped = threading.Event()
         self.compact = True
         self.fit_id = None
+        self.tray_anchor = None
+        self.preview = None
+        self.preview_timer = None
         self.full_size = (468, 510)
         root.title("Civilization V · Журнал лобби")
         icon = (Path(sys._MEIPASS) / "lobby.ico" if getattr(sys, "frozen", False)
@@ -182,7 +163,7 @@ class Overlay:
         tk.Checkbutton(header, text="Поверх окон", variable=self.pin, command=self._pin,
                        bg=BG, fg=MUTED, activebackground=BG, activeforeground=INK,
                        selectcolor=SURFACE, font=(FONT, 9), bd=0, highlightthickness=0).pack(side="right")
-        _button(header, "В угол", lambda: self.set_compact(True)).pack(side="right", padx=(0, 5))
+        _button(header, "К значку", lambda: self.set_compact(True)).pack(side="right", padx=(0, 5))
         tabs = tk.Frame(self.full, bg=BG)
         tabs.pack(fill="x", padx=16)
         self.lobby_button = _button(tabs, "Лобби", lambda: self._switch("lobby"))
@@ -228,16 +209,57 @@ class Overlay:
         self.alert = self.corner_alert
         root.resizable(False, False)
         self.root.bind("<Control-f>", self._focus_search)
-        root.bind("<Destroy>", lambda e: self.stopped.set() if e.widget is root else None, add="+")
+        root.bind("<Destroy>", self._destroyed, add="+")
         if os.name == "nt":
             threading.Thread(target=_start_hotkey, args=(self.hotkeys, self.stopped), daemon=True).start()
             root.after(150, self._hotkey_tick)
         self._render()
 
+    def _destroyed(self, event):
+        if event.widget is self.root:
+            self.stopped.set()
+            self._close_preview()
+
+    def _close_preview(self):
+        if self.preview_timer is not None:
+            self.root.after_cancel(self.preview_timer)
+            self.preview_timer = None
+        if self.preview is not None:
+            self.preview.close()
+            self.preview = None
+
+    def _update_preview(self):
+        if not self.roster:
+            self._close_preview()
+            return
+        rows = [(name, short, color) for _player, name, short, color, _bg in islice(self._ranked(self.roster), 4)]
+        self.preview.show(flyout.location(self.root), len(self.roster), rows)
+
+    def show_at_tray(self, anchor=None, *, passive=False):
+        """Open at the Explorer activation point, or passively preview a newly joined lobby."""
+        if passive:
+            if (os.name == "nt" and self.roster
+                    and self.root.state() in ("iconic", "withdrawn")):
+                self._close_preview()
+                self.preview = flyout.LobbyPreview()
+                self._update_preview()
+                self.preview_timer = self.root.after(15_000, self._close_preview)
+            return
+        self._close_preview()
+        self.tray_anchor = anchor
+        self._position_panel()
+        self.root.deiconify()
+        self.root.lift()
+        # The decoration size is measurable after an initially hidden root maps.
+        self.root.after_idle(self._position_panel)
+
+    def hide(self):
+        self._close_preview()
+        self.root.withdraw()
+
     def set_compact(self, enabled):
         if self.compact == enabled:
             return
-        left, top, right, bottom = _work_area(self.root)
         current_alert = self.alert_player
         if current_alert:
             self._hide_alert()
@@ -253,9 +275,7 @@ class Overlay:
             self.corner.pack_forget()
             self.full.pack(fill="both", expand=True)
             self.root.minsize(396, 305)
-            width = min(self.full_size[0], right - left - 32)
-            height = min(self.full_size[1], bottom - top - 65)
-            self.root.geometry(f"{width}x{height}+{right - width - 16}+{top + 12}")
+            self._position_panel()
             self.alert = self.full_alert
         self._render()
         if current_alert:
@@ -266,39 +286,49 @@ class Overlay:
             self.fit_id = self.root.after_idle(self._fit_corner)
 
     def _fit_corner(self):
-        if self.compact:
-            # Let Tk measure the packed rows before selecting the client height.
-            self.root.update_idletasks()
-            left, top, right, bottom = _work_area(self.root)
-            scale = self.root.winfo_fpixels("1i") / 96
-            gap = round(12 * scale)
-            width = min(round(312 * scale), right - left - gap * 2)
-            height = min(self.corner.winfo_reqheight(), bottom - top - gap * 2 - 32)
-            self.root.geometry(f"{width}x{height}+{right - width - gap}+{top + gap}")
+        if self.compact and self.root.state() == "normal":
+            self._position_panel()
         self.fit_id = None
+
+    def _position_panel(self):
+        self.root.update_idletasks()
+        where = flyout.location(self.root, self.tray_anchor)
+        if self.compact:
+            width, height = round(312 * where.scale), self.corner.winfo_reqheight()
+        else:
+            width, height = self.full_size
+        fw, fh = flyout.frame_size(self.root)
+        outer_w, outer_h = where.fit(width + fw, height + fh)
+        x, y = where.position(outer_w, outer_h)
+        # Tk parses the leading '+' as absolute orientation, including "+-1920".
+        self.root.geometry(f"{max(1, outer_w-fw)}x{max(1, outer_h-fh)}+{x}+{y}")
 
     def _open_tab(self, tab):
         self.set_compact(False)
         self._switch(tab)
 
-    def _render_corner(self, players, pending):
-        for child in self.corner_rows.winfo_children():
-            child.destroy()
-        self.corner_title.configure(text=f"Игроки · {len(players)}" if players else "Журнал лобби")
+    def _ranked(self, players):
         ranked = [(p, self.store.lookup(p["name"], p.get("steam_id")) or {}) for p in players]
-        # Keep known leavers visible even when a large lobby exceeds the compact list.
-        ranked.sort(key=lambda item: item[1].get("status") != "leaver")
-        for player, profile in ranked[:4]:
-            row = tk.Frame(self.corner_rows, bg=SURFACE, padx=4, pady=1)
-            row.pack(fill="x", pady=(1, 0))
+        # All marked players take precedence over unmarked players in the two compact views.
+        ranked.sort(key=lambda item: {"leaver": 0, "agreed": 1, "stayed": 1}.get(item[1].get("status"), 2))
+        for player, profile in ranked:
             status = profile.get("status")
             label, color, bg = STATES.get(status, ("Без отметки", MUTED, RAISED))
             short = {"agreed": "По договорённости", "stayed": "Остался"}.get(status, label)
             if profile.get("count"):
                 short += f"  {profile['leaver_count']}/{profile['count']}"
+            yield player, _display_name(player["name"]), short, color, bg
+
+    def _render_corner(self, players, pending):
+        for child in self.corner_rows.winfo_children():
+            child.destroy()
+        self.corner_title.configure(text=f"Игроки · {len(players)}" if players else "Журнал лобби")
+        for player, name, short, color, bg in islice(self._ranked(players), 4):
+            row = tk.Frame(self.corner_rows, bg=SURFACE, padx=4, pady=1)
+            row.pack(fill="x", pady=(1, 0))
             tk.Label(row, text=short, font=(FONT, 8, "bold"), bg=bg, fg=color,
                      padx=4, pady=0).pack(side="right")
-            _label(row, _display_name(player["name"]), 9, bold=True, width=1).pack(
+            _label(row, name, 9, bold=True, width=1).pack(
                 side="left", fill="x", expand=True)
             _listen(row, lambda p=player: self._detail(p))
 
@@ -325,10 +355,9 @@ class Overlay:
             if event == "enabled":
                 self.root.title("Civilization V · Журнал лобби · Ctrl+Shift+F9")
             elif self.root.state() in ("iconic", "withdrawn"):
-                self.root.deiconify()
-                self.root.lift()
+                self.show_at_tray()
             else:
-                self.root.iconify()
+                self.hide()
         self.root.after(150, self._hotkey_tick)
 
     def _focus_search(self, _event):
@@ -376,6 +405,8 @@ class Overlay:
     def _render(self):
         players = self._players()
         pending = self.store.pending()
+        if self.preview is not None:
+            self._update_preview()
         if self.compact:
             self._render_corner(players, pending)
             return
@@ -476,7 +507,8 @@ class Overlay:
     def _place(self, dialog, width=413, height=None):
         dialog.update_idletasks()
         height = height or dialog.winfo_reqheight()
-        left, top, right, bottom = _work_area(self.root)
+        rx, ry = self.root.winfo_rootx(), self.root.winfo_rooty()
+        left, top, right, bottom = flyout.location(self.root, (rx, ry, rx+1, ry+1)).work
         x = self.root.winfo_rootx() + self.root.winfo_width() - width
         y = self.root.winfo_rooty() + 40
         x = max(left, min(x, right - width - 16))

@@ -130,7 +130,7 @@ class Tail:
 
 
 class Monitor:
-    def __init__(self, path, store, ui, waiting):
+    def __init__(self, path, store, ui, waiting, on_lobby_ready=None):
         self.tail = Tail(path)
         self.store = store
         self.ui = ui
@@ -139,6 +139,8 @@ class Monitor:
         self.players = None
         self.seen = 0
         self.message = None
+        self.on_lobby_ready = on_lobby_ready
+        self.lobby_presented = False
 
     def status(self, message):
         if self.message != message:
@@ -158,15 +160,24 @@ class Monitor:
             self.clear("Журнал игры недоступен · повторяю")
             return
         if reset:
+            self.lobby_presented = False
             self.clear(self.waiting)
         now = time.monotonic()
         for token, event in events:
             if event.kind == "closed":
+                if event.phase == "lobby":
+                    self.lobby_presented = False
                 if self.phase == event.phase:
                     self.clear(self.waiting)
             elif event.kind == "roster":
                 self.seen = now
+                if self.phase == "lobby" and event.phase == "game":
+                    # Some sessions enter the match before the lobby-close record arrives.
+                    self.ui.end_roster(remember=False)
+                    self.players = None
                 self.phase = event.phase
+                if self.phase == "game":
+                    self.lobby_presented = False
                 if self.players != event.players:
                     self.ui.set_roster(event.players)
                 self.players = event.players
@@ -176,6 +187,12 @@ class Monitor:
                 pending = self.store.queue(player["name"], player["steam_id"], token)
                 if pending:
                     self.ui.notify_departure(pending)
+        # Wait for at least one remote player. A heartbeat or a manual dismissal
+        # must not pop the same lobby back up during the player's turn.
+        if self.phase == "lobby" and self.players and not self.lobby_presented:
+            self.lobby_presented = True
+            if self.on_lobby_ready is not None:
+                self.on_lobby_ready()
         if self.phase and now - self.seen > 50:
             self.clear("Нет сигнала от игры · жду состав")
         elif self.message is None:

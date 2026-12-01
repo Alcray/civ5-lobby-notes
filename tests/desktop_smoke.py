@@ -146,7 +146,7 @@ def run():
                 badge("Луна", "Остался до конца")
                 assert "Последний состав матча" not in texts(overlay.rows.body)
                 assert not store.pending()
-                press(overlay.full, "В угол")
+                press(overlay.full, "К значку")
                 assert overlay.compact
                 badge("Новое имя", "Ливер  1/1")
                 badge("Марк", "По договорённости  0/1")
@@ -160,7 +160,7 @@ def run():
                 press(overlay.corner_rows, "Все игроки · 6")
                 assert not overlay.compact
                 badge("Гость 4", "Без отметки")
-                press(overlay.full, "В угол")
+                press(overlay.full, "К значку")
                 press(overlay.corner, "Журнал")
                 assert not overlay.compact and overlay.full.winfo_ismapped()
         finally:
