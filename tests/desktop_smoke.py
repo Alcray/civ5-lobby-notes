@@ -50,9 +50,30 @@ def run():
         assert not errors, "".join(errors)
 
     def badge(name, expected):
-        matches = [row for row in overlay.rows.body.winfo_children() if name in texts(row)]
+        rows = overlay.corner_rows if overlay.compact else overlay.rows.body
+        matches = [row for row in rows.winfo_children() if name in texts(row)]
         assert len(matches) == 1, f"Missing or ambiguous player row: {name!r}"
         assert expected in texts(matches[0]), f"No {expected!r} mark alongside {name!r}"
+
+    def save_preview():
+        destination = os.getenv("CIV5_NOTES_PREVIEW")
+        if not destination:
+            return
+        from PIL import ImageGrab
+        width, height = root.winfo_width(), root.winfo_height()
+        left, top = root.winfo_rootx(), root.winfo_rooty()
+        bounds = (left, top, left + width, top + height)
+        images = (lambda: ImageGrab.grab(bbox=bounds, all_screens=True),
+                  lambda: ImageGrab.grab(window=root.winfo_id()))
+        for capture in images:
+            image = capture().convert("RGB")
+            colors = {color: count for count, color in image.getcolors(image.width * image.height)}
+            if image.size == (width, height) and colors.get((25, 32, 30), 0) > 100:
+                path = Path(destination)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                image.save(path)
+                return
+        raise AssertionError("Missing compact panel in the preview capture")
 
     errors = []
     # The desktop runner never connects to the game, Steam or a user's database.
@@ -70,11 +91,17 @@ def run():
                 monitor = Monitor(log, store, overlay, "Ожидание тестового лобби")
                 monitor.poll()
                 update()
+                assert overlay.compact and overlay.corner.winfo_ismapped()
+                idle_height = root.winfo_height()
+                scale = root.winfo_fpixels("1i") / 96
+                assert root.winfo_width() <= round(325 * scale)
+                assert idle_height <= round(95 * scale)
                 sid = "76561198000000001"
                 first = player(1, sid, "Орион")
                 second = player(2, "-", "Марк")
                 third = player(3, "-", "Луна")
                 emit("roster", "game", first, second, third)
+                assert root.winfo_height() > idle_height
                 badge("Орион", "Без отметки")
 
                 emit("left", "game", first)
@@ -91,8 +118,8 @@ def run():
                 finally:
                     probe.close()
 
-                overlay.pending_button.invoke()
-                update()
+                press(overlay.corner_rows, "Выходы · 1")
+                assert not overlay.compact and overlay.pending_button.winfo_ismapped()
                 press(overlay.rows.body, "Разобрать")
                 report = overlay.open_report
                 assert report is not None and report.winfo_ismapped()
@@ -119,6 +146,23 @@ def run():
                 badge("Луна", "Остался до конца")
                 assert "Последний состав матча" not in texts(overlay.rows.body)
                 assert not store.pending()
+                press(overlay.full, "В угол")
+                assert overlay.compact
+                badge("Новое имя", "Ливер  1/1")
+                badge("Марк", "По договорённости  0/1")
+                badge("Луна", "Остался  0/1")
+                save_preview()
+
+                # More than four players: the returning leaver remains in view.
+                crowded = [player(i + 6, "-", f"Гость {i}") for i in range(5)]
+                emit("roster", "lobby", *crowded, player(4, sid, "Новое имя"))
+                badge("Новое имя", "Ливер  1/1")
+                press(overlay.corner_rows, "Все игроки · 6")
+                assert not overlay.compact
+                badge("Гость 4", "Без отметки")
+                press(overlay.full, "В угол")
+                press(overlay.corner, "Журнал")
+                assert not overlay.compact and overlay.full.winfo_ismapped()
         finally:
             root.destroy()
             store.close()

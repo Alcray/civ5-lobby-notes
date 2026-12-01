@@ -1,4 +1,4 @@
-"""Game paths and the opt-in installer for the local UI bridge."""
+"""Game paths and configuration for the local UI bridge."""
 from __future__ import annotations
 
 import ctypes
@@ -53,6 +53,10 @@ def read_paths(data_dir):
                                            and saved[k] for k in ("game", "user")):
             paths.update(game=saved["game"], user=saved["user"],
                          connected=saved.get("connected") is True)
+            if saved.get("pending_connect") is True:
+                paths["pending_connect"] = True
+            if isinstance(saved.get("connection_error"), str) and saved["connection_error"]:
+                paths["connection_error"] = saved["connection_error"]
     except (OSError, ValueError):
         pass
     return paths
@@ -114,7 +118,7 @@ def setup_window(root, initial, data_dir, on_saved):
             if directory:
                 field.set(directory)
         _button(dialog, "Обзор…", choose).grid(row=row+1, column=1, padx=(8, 0), pady=(4, 12))
-    info = tk.StringVar(dialog)
+    info = tk.StringVar(dialog, value=initial.get("connection_error", ""))
     _label(dialog, textvariable=info, color=MUTED, wraplength=520, justify="left").grid(
         row=6, column=0, columnspan=2, sticky="w")
     actions = tk.Frame(dialog, bg=BG)
@@ -138,6 +142,8 @@ def setup_window(root, initial, data_dir, on_saved):
             widget.configure(state="disabled")
         def work():
             try:
+                from app.bootstrap import cancel_pending
+                cancel_pending(data_dir)
                 run_bridge(paths, remove)
                 save_paths(data_dir, paths)
                 answers.put(None)

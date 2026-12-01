@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import tkinter as tk
 from tkinter import messagebox
 
@@ -15,6 +16,7 @@ if __package__ in (None, "") and not getattr(sys, "frozen", False):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.feed import Monitor
+from app.bootstrap import auto_connect, cancel_pending, finish_pending, game_running
 from app.setup import read_paths, resources, run_bridge, save_paths, setup_window
 from app.store import Store
 from app.ui import Overlay
@@ -36,17 +38,32 @@ def already_running():
     return bool(handle) and ctypes.get_last_error() == 183
 
 
-def main_window():
+def safe_to_show():
+    try:
+        return not game_running()
+    except OSError:
+        return False
+
+
+def main_window(only_if_idle=False):
+    if only_if_idle and not safe_to_show():
+        return
+    if already_running():
+        if not only_if_idle:
+            root = tk.Tk()
+            root.withdraw()
+            messagebox.showinfo("Журнал лобби", "Оверлей уже открыт. Его можно выбрать через Alt+Tab.",
+                                parent=root)
+            root.destroy()
+        return
     root = tk.Tk()
     root.withdraw()
-    if already_running():
-        messagebox.showinfo("Журнал лобби", "Оверлей уже открыт. Его можно выбрать через Alt+Tab.",
-                            parent=root)
-        root.destroy()
-        return
     directory = data_directory()
     store = Store(directory / "notes.sqlite3")
     paths = read_paths(directory)
+    if paths.get("pending_connect"):
+        # Resume a deferred install even if Windows restarted while the game was open.
+        threading.Thread(target=finish_pending, args=(directory,), daemon=True).start()
     def setup():
         if "connection" in root.children:
             root.children["connection"].lift()
@@ -58,38 +75,54 @@ def main_window():
         nonlocal paths, monitor
         paths = new
         ui.set_roster([])
-        waiting = ("Ожидание сетевого лобби или матча" if paths["connected"]
-                   else "Для автоматических отметок подключите игру")
+        if paths.get("pending_connect"):
+            waiting = "Подключение после выхода из Civ V"
+        elif paths.get("connection_error") or not paths["connected"]:
+            waiting = "Журнал → Подключение игры"
+        else:
+            waiting = "Ожидание сетевого лобби или матча"
         monitor = Monitor(Path(paths["user"]) / "Logs/Lua.log", store, ui, waiting)
         monitor.poll()
     change_paths(paths)
     def poll():
         try:
+            if paths.get("pending_connect"):
+                new = read_paths(directory)
+                if new != paths:
+                    change_paths(new)
             monitor.poll()
         finally:
             root.after(650, poll)
     root.after(650, poll)
-    root.deiconify()
     try:
+        root.update_idletasks()
+        if only_if_idle and not safe_to_show():
+            root.destroy()
+            return
+        root.deiconify()
         root.mainloop()
     finally:
         store.close()
 
 
-def remove_bridge():
+def remove_bridge(quiet=False):
     directory = data_directory()
-    paths = read_paths(directory)
-    if not paths["connected"]:
-        return 0
     try:
-        run_bridge(paths, True)
+        cancel_pending(directory)
+        paths = read_paths(directory)
+        if not paths["connected"]:
+            return 0
+        if Path(paths["game"]).exists():
+            run_bridge(paths, True)
         paths["connected"] = False
+        paths.pop("connection_error", None)
         save_paths(directory, paths)
     except (OSError, subprocess.SubprocessError) as err:
-        root = tk.Tk()
-        root.withdraw()
-        messagebox.showerror("Отключение Civ V", str(err), parent=root)
-        root.destroy()
+        if not quiet:
+            root = tk.Tk()
+            root.withdraw()
+            messagebox.showerror("Отключение Civ V", str(err), parent=root)
+            root.destroy()
         return 1
     return 0
 
@@ -119,14 +152,28 @@ def main():
     parser = argparse.ArgumentParser(description="Civ V Lobby Notes")
     options = parser.add_mutually_exclusive_group()
     options.add_argument("--remove-bridge", action="store_true")
+    options.add_argument("--remove-bridge-quiet", action="store_true")
+    options.add_argument("--auto-connect", action="store_true")
+    options.add_argument("--finish-pending", action="store_true")
+    options.add_argument("--cancel-pending", action="store_true")
+    options.add_argument("--start-if-idle", action="store_true")
     options.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
         self_test()
-    elif args.remove_bridge:
-        return remove_bridge()
+    elif args.remove_bridge or args.remove_bridge_quiet:
+        return remove_bridge(quiet=args.remove_bridge_quiet)
+    elif args.auto_connect or args.finish_pending or args.cancel_pending:
+        try:
+            if args.auto_connect:
+                return auto_connect(data_directory())
+            if args.finish_pending:
+                return finish_pending(data_directory())
+            cancel_pending(data_directory())
+        except OSError:
+            return 1
     else:
-        main_window()
+        main_window(only_if_idle=args.start_if_idle)
     return 0
 
 

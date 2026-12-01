@@ -1,17 +1,16 @@
 # Civ V Lobby Notes · Quick guide
 
-Keep the panel open while you play. It remembers the outcomes you record for each player and shows them when you host or join another lobby. The screenshots show version 1.0.0 with example players and simulated game events.
+Keep the panel open while you play. It remembers the outcomes you record for each player and shows them when you host or join another lobby. Version 1.1 opens a compact panel in the upper-right corner. The full-journal examples below show sample players and simulated game events.
 
-[Download this illustrated guide as a PDF](https://github.com/Alcray/civ5-lobby-notes/releases/download/v1.0.0/Civ-V-Lobby-Notes-Guide.pdf)
+[Download the illustrated guide to the v1.0 full journal (PDF)](https://github.com/Alcray/civ5-lobby-notes/releases/download/v1.0.0/Civ-V-Lobby-Notes-Guide.pdf)
 
-## 1. Connect the overlay after your match
+## 1. Install and open the corner panel
 
-Close Civ V and run **CivVLobbyNotes-Setup.exe**. If you also want to update your existing mods, the installer offers to open your copy of **CivVModInstaller.exe**. Open **Civ V Lobby Notes** from the Start menu. [Download the installer](https://github.com/Alcray/civ5-lobby-notes/releases/tag/v1.0.0)
+Run **CivVLobbyNotes-Setup.exe** and click **Установить** (Install). Setup finds the Steam and profile folders, connects the game, and opens the corner panel. If Civ V is running, setup waits for the game to exit before connecting. In that case, open **Civ V Lobby Notes** from Start before the next match. [Download the installer](https://github.com/Alcray/civ5-lobby-notes/releases/latest)
 
-1. Click **Подключение игры** (Game connection) at the bottom right of the panel.
-2. Check the two paths in the dialog. The first folder should contain the game's **Assets** directory. The second should contain your **config.ini**. If your Documents folder is in OneDrive, use the profile folder there. **Обзор…** means *Browse*.
-3. Click **Подключить / обновить** (Connect / update). Then start Civ V in windowed or borderless mode. Leave **Поверх окон** (Always on top) checked.
-4. Host or join a multiplayer lobby. When the bottom line reads **Лобби · подключено** (Lobby connected), the overlay is receiving the roster. Allow about 12 seconds for a refresh.
+1. Keep the panel open and start Civ V in windowed or borderless mode. Host or join a multiplayer lobby. **Лобби · подключено** (Lobby connected) means the roster is arriving. Allow about 12 seconds for a refresh.
+2. Click **Журнал** to expand the panel or **В угол** to return it to the corner. The corner shows up to four players and puts players whose latest mark is **Ливер** first. **Все игроки** opens the whole roster.
+3. If setup couldn't locate your installation, open **Журнал → Подключение игры**. Choose the game folder containing **Assets** and the profile folder containing **config.ini**. Close Civ V, then click **Подключить / обновить** (Connect / update).
 
 ![Connection dialog with the game and profile folders and the connect button](screenshots/01-connect.png)
 

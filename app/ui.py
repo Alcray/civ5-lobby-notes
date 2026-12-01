@@ -124,6 +124,30 @@ def _start_hotkey(events, stopped):
         user32.UnregisterHotKey(None, 1)
 
 
+def _work_area(root):
+    """Use the game's monitor when it is foreground, or the panel's current monitor."""
+    if os.name == "nt":
+        user = ctypes.windll.user32
+
+        class MonitorInfo(ctypes.Structure):
+            _fields_ = [("size", wintypes.DWORD), ("monitor", wintypes.RECT),
+                        ("work", wintypes.RECT), ("flags", wintypes.DWORD)]
+
+        user.GetForegroundWindow.restype = wintypes.HWND
+        foreground = user.GetForegroundWindow()
+        title = ctypes.create_unicode_buffer(256)
+        user.GetWindowTextW(wintypes.HWND(foreground), title, len(title))
+        hwnd = root.winfo_id() if root.winfo_ismapped() else foreground
+        if title.value.startswith("Sid Meier's Civilization V ("):
+            hwnd = foreground
+        user.MonitorFromWindow.restype = wintypes.HANDLE
+        monitor = user.MonitorFromWindow(wintypes.HWND(hwnd), 2)  # MONITOR_DEFAULTTONEAREST
+        info = MonitorInfo(size=ctypes.sizeof(MonitorInfo))
+        if user.GetMonitorInfoW(wintypes.HANDLE(monitor), ctypes.byref(info)):
+            return info.work.left, info.work.top, info.work.right, info.work.bottom
+    return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
+
+
 class Overlay:
     def __init__(self, root, store, on_setup=None):
         self.root, self.store, self.on_setup = root, store, on_setup
@@ -141,23 +165,25 @@ class Overlay:
         self.open_report_id = None
         self.hotkeys = queue.SimpleQueue()
         self.stopped = threading.Event()
+        self.compact = True
+        self.fit_id = None
+        self.full_size = (468, 510)
         root.title("Civilization V · Журнал лобби")
         icon = (Path(sys._MEIPASS) / "lobby.ico" if getattr(sys, "frozen", False)
                 else Path(__file__).resolve().parents[1] / "packaging" / "lobby.ico")
         if os.name == "nt" and icon.is_file():
             root.iconbitmap(default=str(icon))
         root.configure(bg=BG)
-        root.minsize(396, 305)
-        width, height = 468, min(510, max(340, root.winfo_screenheight() - 120))
-        root.geometry(f"{width}x{height}+{max(0, root.winfo_screenwidth() - width - 34)}+60")
         root.attributes("-topmost", True)
-        header = tk.Frame(root, bg=BG)
+        self.full = tk.Frame(root, bg=BG)
+        header = tk.Frame(self.full, bg=BG)
         header.pack(fill="x", padx=16, pady=(12, 7))
         tk.Label(header, text="Журнал лобби", fg=INK, bg=BG, font=("Georgia", 19)).pack(side="left")
         tk.Checkbutton(header, text="Поверх окон", variable=self.pin, command=self._pin,
                        bg=BG, fg=MUTED, activebackground=BG, activeforeground=INK,
                        selectcolor=SURFACE, font=(FONT, 9), bd=0, highlightthickness=0).pack(side="right")
-        tabs = tk.Frame(root, bg=BG)
+        _button(header, "В угол", lambda: self.set_compact(True)).pack(side="right", padx=(0, 5))
+        tabs = tk.Frame(self.full, bg=BG)
         tabs.pack(fill="x", padx=16)
         self.lobby_button = _button(tabs, "Лобби", lambda: self._switch("lobby"))
         self.lobby_button.pack(side="left")
@@ -165,12 +191,12 @@ class Overlay:
         self.journal_button.pack(side="left", padx=5)
         self.pending_button = _button(tabs, "Выходы", lambda: self._switch("pending"))
         self.pending_button.pack(side="right")
-        self.search_box = tk.Frame(root, bg=BG)
+        self.search_box = tk.Frame(self.full, bg=BG)
         _label(self.search_box, "Ник или SteamID", 9, MUTED).pack(side="left", padx=(0, 8))
         self.search_entry = _entry(self.search_box, textvariable=self.query)
         self.search_entry.pack(side="left", fill="x", expand=True, ipady=3)
         self.query.trace_add("write", lambda *_: self._render())
-        bottom = tk.Frame(root, bg=BG)
+        bottom = tk.Frame(self.full, bg=BG)
         bottom.pack(side="bottom", fill="x", padx=16, pady=(0, 10))
         tk.Frame(bottom, bg=LINE, height=1).pack(fill="x", pady=(0, 7))
         self.source_label = _label(bottom, "", 9, MUTED, textvariable=self.source, justify="left")
@@ -182,15 +208,113 @@ class Overlay:
         self.add_button.pack(side="left")
         if on_setup:
             _button(actions, "Подключение игры", on_setup).pack(side="right")
-        self.rows = _Rows(root)
+        self.rows = _Rows(self.full)
         self.rows.pack(fill="both", expand=True, padx=16, pady=9)
-        self.alert = tk.Frame(root, bg=SURFACE, padx=9, pady=7, highlightbackground=GOLD, highlightthickness=1)
+        self.full_alert = tk.Frame(self.full, bg=SURFACE, padx=9, pady=7, highlightbackground=GOLD, highlightthickness=1)
+        self.corner = tk.Frame(root, bg=BG, padx=8, pady=4)
+        self.corner.pack(fill="both", expand=True)
+        corner_header = tk.Frame(self.corner, bg=BG)
+        corner_header.pack(fill="x")
+        self.corner_title = _label(corner_header, "Журнал лобби", 10, GOLD, True)
+        self.corner_title.pack(side="left")
+        open_button = _button(corner_header, "Журнал", lambda: self.set_compact(False))
+        open_button.configure(padx=6, pady=0)
+        open_button.pack(side="right")
+        _label(self.corner, textvariable=self.source, size=9, color=MUTED).pack(fill="x")
+        self.corner_rows = tk.Frame(self.corner, bg=BG)
+        self.corner_rows.pack(fill="x")
+        self.corner_alert = tk.Frame(self.corner, bg=SURFACE, padx=5, pady=3,
+                                     highlightbackground=GOLD, highlightthickness=1)
+        self.alert = self.corner_alert
+        root.resizable(False, False)
         self.root.bind("<Control-f>", self._focus_search)
         root.bind("<Destroy>", lambda e: self.stopped.set() if e.widget is root else None, add="+")
         if os.name == "nt":
             threading.Thread(target=_start_hotkey, args=(self.hotkeys, self.stopped), daemon=True).start()
             root.after(150, self._hotkey_tick)
         self._render()
+
+    def set_compact(self, enabled):
+        if self.compact == enabled:
+            return
+        left, top, right, bottom = _work_area(self.root)
+        current_alert = self.alert_player
+        if current_alert:
+            self._hide_alert()
+        self.compact = enabled
+        self.root.resizable(not enabled, not enabled)
+        if enabled:
+            self.full_size = self.root.winfo_width(), self.root.winfo_height()
+            self.full.pack_forget()
+            self.root.minsize(1, 1)
+            self.corner.pack(fill="both", expand=True)
+            self.alert = self.corner_alert
+        else:
+            self.corner.pack_forget()
+            self.full.pack(fill="both", expand=True)
+            self.root.minsize(396, 305)
+            width = min(self.full_size[0], right - left - 32)
+            height = min(self.full_size[1], bottom - top - 65)
+            self.root.geometry(f"{width}x{height}+{right - width - 16}+{top + 12}")
+            self.alert = self.full_alert
+        self._render()
+        if current_alert:
+            self._show_alert(current_alert)
+
+    def _queue_fit(self):
+        if self.compact and self.fit_id is None:
+            self.fit_id = self.root.after_idle(self._fit_corner)
+
+    def _fit_corner(self):
+        if self.compact:
+            # Let Tk measure the packed rows before selecting the client height.
+            self.root.update_idletasks()
+            left, top, right, bottom = _work_area(self.root)
+            scale = self.root.winfo_fpixels("1i") / 96
+            gap = round(12 * scale)
+            width = min(round(312 * scale), right - left - gap * 2)
+            height = min(self.corner.winfo_reqheight(), bottom - top - gap * 2 - 32)
+            self.root.geometry(f"{width}x{height}+{right - width - gap}+{top + gap}")
+        self.fit_id = None
+
+    def _open_tab(self, tab):
+        self.set_compact(False)
+        self._switch(tab)
+
+    def _render_corner(self, players, pending):
+        for child in self.corner_rows.winfo_children():
+            child.destroy()
+        self.corner_title.configure(text=f"Игроки · {len(players)}" if players else "Журнал лобби")
+        ranked = [(p, self.store.lookup(p["name"], p.get("steam_id")) or {}) for p in players]
+        # Keep known leavers visible even when a large lobby exceeds the compact list.
+        ranked.sort(key=lambda item: item[1].get("status") != "leaver")
+        for player, profile in ranked[:4]:
+            row = tk.Frame(self.corner_rows, bg=SURFACE, padx=4, pady=1)
+            row.pack(fill="x", pady=(1, 0))
+            status = profile.get("status")
+            label, color, bg = STATES.get(status, ("Без отметки", MUTED, RAISED))
+            short = {"agreed": "По договорённости", "stayed": "Остался"}.get(status, label)
+            if profile.get("count"):
+                short += f"  {profile['leaver_count']}/{profile['count']}"
+            tk.Label(row, text=short, font=(FONT, 8, "bold"), bg=bg, fg=color,
+                     padx=4, pady=0).pack(side="right")
+            _label(row, _display_name(player["name"]), 9, bold=True, width=1).pack(
+                side="left", fill="x", expand=True)
+            _listen(row, lambda p=player: self._detail(p))
+
+        links = tk.Frame(self.corner_rows, bg=BG)
+        if len(players) > 4 or self.previous_roster or pending:
+            links.pack(fill="x", pady=(3, 0))
+        if len(players) > 4 or self.previous_roster:
+            text = f"Все игроки · {len(players)}" if len(players) > 4 else "Итоги матча"
+            button = _button(links, text, lambda: self._open_tab("lobby"))
+            button.configure(padx=5, pady=0)
+            button.pack(side="left")
+        if pending:
+            button = _button(links, f"Выходы · {len(pending)}", lambda: self._open_tab("pending"))
+            button.configure(padx=5, pady=0)
+            button.pack(side="right")
+        self._queue_fit()
 
     def _pin(self):
         self.root.attributes("-topmost", self.pin.get())
@@ -208,13 +332,14 @@ class Overlay:
         self.root.after(150, self._hotkey_tick)
 
     def _focus_search(self, _event):
-        self._switch("journal")
+        self._open_tab("journal")
         self.search_entry.focus_set()
         return "break"
 
     def set_source(self, text):
         if self.source.get() != text:
             self.source.set(text)
+            self._queue_fit()
 
     def set_roster(self, players):
         players = [dict(p) for p in players if p.get("name")]
@@ -251,6 +376,9 @@ class Overlay:
     def _render(self):
         players = self._players()
         pending = self.store.pending()
+        if self.compact:
+            self._render_corner(players, pending)
+            return
         self.lobby_button.configure(text=f"Лобби · {len(players)}")
         self.pending_button.configure(text=f"Выходы · {len(pending)}" if pending else "Выходы")
         for button, tab in [(self.lobby_button, "lobby"), (self.journal_button, "journal"), (self.pending_button, "pending")]:
@@ -348,10 +476,11 @@ class Overlay:
     def _place(self, dialog, width=413, height=None):
         dialog.update_idletasks()
         height = height or dialog.winfo_reqheight()
-        x = self.root.winfo_x() + self.root.winfo_width() - width if self.root.state() == "normal" else self.root.winfo_screenwidth() - width - 34
-        y = self.root.winfo_y() + 40 if self.root.state() == "normal" else 100
-        x = min(max(0, x), max(0, dialog.winfo_screenwidth() - width - 16))
-        y = min(max(0, y), max(0, dialog.winfo_screenheight() - height - 90))
+        left, top, right, bottom = _work_area(self.root)
+        x = self.root.winfo_rootx() + self.root.winfo_width() - width
+        y = self.root.winfo_rooty() + 40
+        x = max(left, min(x, right - width - 16))
+        y = max(top, min(y, bottom - height - 45))
         dialog.geometry(f"{width}x{height}+{x}+{y}")
         dialog.minsize(min(width, 370), min(height, 310))
         dialog.deiconify()
@@ -456,6 +585,7 @@ class Overlay:
         for child in self.alert.winfo_children():
             child.destroy()
         self.alert_player = None
+        self._queue_fit()
 
     def _show_alert(self, player):
         # This card is part of the existing panel. Game events never create, raise
@@ -463,9 +593,11 @@ class Overlay:
         self.alert_player = player
         header = tk.Frame(self.alert, bg=SURFACE)
         header.pack(fill="x")
-        _button(header, "Подробнее", lambda: self._report(player)).pack(side="right")
+        more = _button(header, "Подробнее", lambda: self._report(player))
+        more.pack(side="right")
         _label(header, "Игрок вышел из матча", 9, GOLD, True).pack(fill="x")
-        _label(header, _display_name(player["name"]), 12, bold=True).pack(fill="x")
+        _label(header, _display_name(player["name"]), 10 if self.compact else 12, bold=True,
+               width=1).pack(fill="x")
         actions = tk.Frame(self.alert, bg=SURFACE)
         actions.pack(fill="x", pady=(5, 0))
 
@@ -485,7 +617,13 @@ class Overlay:
         _button(actions, "Ливер", lambda: finish("leaver")).pack(side="left")
         _button(actions, "По договорённости", lambda: finish("agreed")).pack(side="left", padx=5)
         _button(actions, "Позже", lambda: finish(None)).pack(side="right")
-        self.alert.pack(fill="x", padx=16, pady=(7, 0), before=self.rows)
+        if self.compact:
+            for button in [more, *actions.winfo_children()]:
+                button.configure(padx=4, pady=0)
+            self.alert.pack(fill="x", pady=(3, 1), before=self.corner_rows)
+            self._queue_fit()
+        else:
+            self.alert.pack(fill="x", padx=16, pady=(7, 0), before=self.rows)
 
     def _report(self, player):
         if self.alert_player is not None and self.alert_player["id"] == player["id"]:

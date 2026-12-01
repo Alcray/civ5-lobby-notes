@@ -29,7 +29,16 @@ jobs:
           python -m pip install --only-binary=:all: lupa==2.6
           python -c "from lupa.lua51 import LuaRuntime; LuaRuntime().execute(open('tests/integration_events.lua', encoding='utf-8').read())"
       - name: Exercise the desktop panel on the disposable runner
-        run: python tests/desktop_smoke.py
+        env:
+          CIV5_NOTES_PREVIEW: compact-panel.png
+        run: |
+          python -m pip install --only-binary=:all: pillow
+          python tests/desktop_smoke.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compact-panel
+          path: compact-panel.png
+          if-no-files-found: error
       - name: Install the release, start its self-test and uninstall
         if: github.event_name == 'workflow_dispatch' && inputs.release != ''
         env:
@@ -42,13 +51,25 @@ jobs:
           $setup = Join-Path $env:RUNNER_TEMP 'CivVLobbyNotes-Setup.exe'
           $expected = (Get-Content (Join-Path $env:RUNNER_TEMP 'SHA256SUMS.txt') -Raw).Trim().Split(' ')[0]
           if ((Get-FileHash -LiteralPath $setup).Hash -ine $expected) { throw 'Release checksum mismatch' }
+          python tests/installer_fixture.py create
+          if ($LASTEXITCODE) { throw 'Fixture creation failed' }
+          python -m pip install pywinauto==0.6.9
+          if ($LASTEXITCODE) { throw 'Installer test dependency missing' }
+          python tests/installer_one_click.py "$setup"
+          if ($LASTEXITCODE) { throw 'One-click installation failed' }
+          python tests/installer_fixture.py connected
+          if ($LASTEXITCODE) { throw 'One-click installation did not connect the fixture' }
           $program = Join-Path $env:LOCALAPPDATA 'Programs/CivVLobbyNotes'
           $exe = Join-Path $program 'CivVLobbyNotes.exe'
           $result = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS' -WindowStyle Hidden -Wait -PassThru
           if ($result.ExitCode) { throw "Setup exit $($result.ExitCode)" }
+          python tests/installer_fixture.py connected
+          if ($LASTEXITCODE) { throw 'Setup did not connect the fixture' }
           $result = Start-Process -FilePath $exe -ArgumentList '--self-test' -WindowStyle Hidden -Wait -PassThru
           if ($result.ExitCode) { throw "Self-test exit $($result.ExitCode)" }
           python -c "from pathlib import Path; from app.store import Store; import os; db=Store(Path(os.environ['LOCALAPPDATA'])/'CivVLobbyNotes'/'notes.sqlite3'); db.record('Example', None, 'stayed', ''); db.close()"
           $result = Start-Process -FilePath (Join-Path $program 'unins000.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -WindowStyle Hidden -Wait -PassThru
           if ($result.ExitCode -or (Test-Path $exe)) { throw 'Uninstall failed' }
+          python tests/installer_fixture.py removed
+          if ($LASTEXITCODE) { throw 'Uninstall did not restore the fixture' }
           python -c "from pathlib import Path; from app.store import Store; import os; db=Store(Path(os.environ['LOCALAPPDATA'])/'CivVLobbyNotes'/'notes.sqlite3'); assert db.lookup('Example')['status']=='stayed'; db.close()"
