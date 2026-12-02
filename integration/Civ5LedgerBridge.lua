@@ -75,6 +75,11 @@ local function connected(slot)
     updated()
 end
 local function disconnected(slot)
+    if mode == "game" and slot == Matchmaking.GetLocalID() then
+        ended = true
+        close()
+        return
+    end
     if mode == "game" and active() and slot ~= Matchmaking.GetLocalID()
         and cached[slot] and not left[slot] then
         -- The game may already have replaced the slot with AI. Use its last owner.

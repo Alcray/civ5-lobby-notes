@@ -131,7 +131,6 @@ class Overlay:
         self.root, self.store, self.on_setup = root, store, on_setup
         self.roster = []
         self.previous_roster = []
-        self.finished = set()
         self.manual = []
         self.tab = "lobby"
         self.pin = tk.BooleanVar(root, value=True)
@@ -163,15 +162,20 @@ class Overlay:
         tk.Checkbutton(header, text="Поверх окон", variable=self.pin, command=self._pin,
                        bg=BG, fg=MUTED, activebackground=BG, activeforeground=INK,
                        selectcolor=SURFACE, font=(FONT, 9), bd=0, highlightthickness=0).pack(side="right")
-        _button(header, "К значку", lambda: self.set_compact(True)).pack(side="right", padx=(0, 5))
+        _button(header, "Компактный вид", lambda: self.set_compact(True)).pack(side="right", padx=(0, 5))
         tabs = tk.Frame(self.full, bg=BG)
         tabs.pack(fill="x", padx=16)
-        self.lobby_button = _button(tabs, "Лобби", lambda: self._switch("lobby"))
+        self.lobby_button = _button(tabs, "Состав", lambda: self._switch("lobby"))
         self.lobby_button.pack(side="left")
-        self.journal_button = _button(tabs, "История", lambda: self._switch("journal"))
+        self.journal_button = _button(tabs, "Мои отметки", lambda: self._switch("journal"))
         self.journal_button.pack(side="left", padx=5)
-        self.pending_button = _button(tabs, "Выходы", lambda: self._switch("pending"))
+        self.matches_button = _button(tabs, "Матчи", lambda: self._switch("matches"))
+        self.matches_button.pack(side="left")
+        self.pending_button = _button(tabs, "Без оценки", lambda: self._switch("pending"))
         self.pending_button.pack(side="right")
+        self.tab_help = _label(self.full, size=9, color=MUTED, justify="left")
+        self.tab_help.pack(fill="x", padx=16, pady=(6, 0))
+        self.tab_help.bind("<Configure>", lambda e: self.tab_help.configure(wraplength=max(100, e.width)))
         self.search_box = tk.Frame(self.full, bg=BG)
         _label(self.search_box, "Ник или SteamID", 9, MUTED).pack(side="left", padx=(0, 8))
         self.search_entry = _entry(self.search_box, textvariable=self.query)
@@ -198,7 +202,7 @@ class Overlay:
         corner_header.pack(fill="x")
         self.corner_title = _label(corner_header, "Журнал лобби", 10, GOLD, True)
         self.corner_title.pack(side="left")
-        open_button = _button(corner_header, "Журнал", lambda: self.set_compact(False))
+        open_button = _button(corner_header, "Открыть журнал", lambda: self.set_compact(False))
         open_button.configure(padx=6, pady=0)
         open_button.pack(side="right")
         _label(self.corner, textvariable=self.source, size=9, color=MUTED).pack(fill="x")
@@ -344,7 +348,7 @@ class Overlay:
             button.configure(padx=5, pady=0)
             button.pack(side="left")
         if pending:
-            button = _button(links, f"Выходы · {len(pending)}", lambda: self._open_tab("pending"))
+            button = _button(links, f"Без оценки · {len(pending)}", lambda: self._open_tab("pending"))
             button.configure(padx=5, pady=0)
             button.pack(side="right")
         self._queue_fit()
@@ -378,7 +382,6 @@ class Overlay:
         if self.previous_roster or players != self.roster:
             if self.previous_roster:
                 self.previous_roster = []
-                self.finished.clear()
             self.roster = players
             self._render()
 
@@ -386,7 +389,6 @@ class Overlay:
         self.previous_roster = self._players() if remember else []
         self.roster = []
         self.manual = []
-        self.finished.clear()
         self._render()
 
     def _players(self):
@@ -413,12 +415,23 @@ class Overlay:
         if self.compact:
             self._render_corner(players, pending)
             return
-        self.lobby_button.configure(text=f"Лобби · {len(players)}")
-        self.pending_button.configure(text=f"Выходы · {len(pending)}" if pending else "Выходы")
-        for button, tab in [(self.lobby_button, "lobby"), (self.journal_button, "journal"), (self.pending_button, "pending")]:
+        self.lobby_button.configure(text=f"Состав · {len(players)}")
+        self.pending_button.configure(text=f"Без оценки · {len(pending)}" if pending else "Без оценки")
+        self.tab_help.configure(text={
+            "lobby": "Игроки лобби или матча. Нажмите на имя, чтобы открыть карточку.",
+            "journal": "Ваши личные отметки. Нажмите на игрока, чтобы исправить или снять отметку.",
+            "matches": "Состав сетевых матчей сохраняется автоматически. Выберите матч, чтобы увидеть игроков.",
+            "pending": "Игра заметила отключение. Только вы решаете, была ли договорённость.",
+        }[self.tab])
+        for button, tab in [(self.lobby_button, "lobby"), (self.journal_button, "journal"),
+                            (self.matches_button, "matches"), (self.pending_button, "pending")]:
             selected = tab == self.tab
             button.configure(bg=GOLD if selected else RAISED, fg=DARK if selected else INK)
         self.add_button.configure(text="Записать результат" if self.tab == "journal" else "Добавить игрока")
+        if self.tab in ("pending", "matches"):
+            self.add_button.pack_forget()
+        elif not self.add_button.winfo_manager():
+            self.add_button.pack(side="left")
         if self.tab == "journal":
             self.search_box.pack(fill="x", padx=16, pady=(9, 0), before=self.rows)
         else:
@@ -434,7 +447,7 @@ class Overlay:
                 _label(self.rows.body, "Последний состав матча", 11, GOLD, bold=True).pack(fill="x", pady=(4, 5))
                 for player in self.previous_roster:
                     profile = self.store.lookup(player["name"], player.get("steam_id"))
-                    self._player_row(player, profile, previous=True)
+                    self._player_row(player, profile)
         elif self.tab == "journal":
             found = self.store.search(self.query.get().strip())
             if not found:
@@ -444,13 +457,25 @@ class Overlay:
                     self._empty("История пока пуста", "Здесь появятся игроки, для которых вы записали результат.")
             for profile in found:
                 self._player_row(profile, profile)
+        elif self.tab == "matches":
+            matches = self.store.matches()
+            if not matches:
+                self._empty("Матчей пока нет", "Первый состав появится после входа в сетевой матч.")
+            for match in matches:
+                row = tk.Frame(self.rows.body, bg=SURFACE, padx=10, pady=6)
+                row.pack(fill="x", pady=(0, 4))
+                state = {"active": "Идёт матч", "closed": "Матч закрыт", "dispersed": "Возможный распад",
+                         "interrupted": "Связь с игрой прервалась"}[match["state"]]
+                _button(row, "Состав матча", lambda m=match: self._match_detail(m)).pack(side="right")
+                _label(row, match["date"], 10, bold=True).pack(fill="x")
+                _label(row, f"{state} · других игроков {match['players']}", 9, MUTED).pack(fill="x")
         else:
             if not pending:
-                self._empty("Все выходы разобраны", "Здесь появятся выходы, для которых ещё нужно выбрать отметку.")
+                self._empty("Нет выходов без оценки", "Когда игрок отключится от матча, здесь появится его имя.")
             for p in pending:
                 row = tk.Frame(self.rows.body, bg=SURFACE, padx=10, pady=6)
                 row.pack(fill="x", pady=(0, 4))
-                _button(row, "Разобрать", lambda item=p: self._report(item)).pack(side="right")
+                _button(row, "Выбрать отметку…", lambda item=p: self._report(item)).pack(side="right")
                 _label(row, _display_name(p["name"]), 11, bold=True).pack(fill="x", expand=True)
                 _label(row, p.get("date") or "Выход из игры", 9, MUTED).pack(fill="x")
 
@@ -460,19 +485,18 @@ class Overlay:
         _label(box, title, 12, bold=True).pack(fill="x")
         _label(box, hint, 10, MUTED, justify="left", wraplength=322).pack(fill="x", pady=(4, 0))
 
-    def _mark_stayed(self, player):
-        key = player_id(player["name"], player.get("steam_id"))[0]
-        if key in self.finished or player not in self.previous_roster:
-            return
-        try:
-            self.store.record(player["name"], player.get("steam_id"), "stayed", "")
-        except (sqlite3.Error, OSError, ValueError) as error:
-            messagebox.showerror("Не удалось сохранить отметку", str(error), parent=self.root)
-            return
-        self.finished.add(key)
-        self._render()
+    def _match_detail(self, match):
+        dialog = self._dialog("Состав матча")
+        _label(dialog, "Матч от " + match["date"], 13, bold=True).pack(fill="x", padx=14, pady=8)
+        rows = _Rows(dialog)
+        rows.pack(fill="both", expand=True, padx=14, pady=(0, 10))
+        for p in self.store.participants(match["id"]):
+            _button(rows.body, _display_name(p["name"]), lambda item=p: self._detail(item),
+                    anchor="w").pack(fill="x", pady=(0, 3))
+        self._place(dialog, height=330)
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
 
-    def _player_row(self, player, profile, previous=False):
+    def _player_row(self, player, profile):
         row = tk.Frame(self.rows.body, bg=SURFACE, padx=10, pady=7, takefocus=1,
                        highlightthickness=1, highlightcolor=GOLD, highlightbackground=SURFACE)
         row.pack(fill="x", pady=(0, 4))
@@ -485,12 +509,10 @@ class Overlay:
             _label(right, annotation, 9, GOLD, True).pack(anchor="e")
         if status or not annotation:
             tk.Label(right, text=label, fg=fg, bg=bg, font=(FONT, 9, "bold"), padx=6, pady=3).pack(anchor="e")
-        if previous and player_id(player["name"], player.get("steam_id"))[0] not in self.finished:
-            _button(right, "Отметить «Остался»", lambda: self._mark_stayed(player)).pack(anchor="e", pady=(4, 0))
         _label(row, _display_name(player["name"]), 11, bold=True).pack(fill="x")
         details = []
         if profile and profile.get("count"):
-            details.append(f"Ливов {profile['leaver_count']}/{profile['count']}")
+            details.append(f"Ливов {profile['leaver_count']} из {profile['count']} отметок")
         if player in self.manual:
             details.append("Добавлен вручную")
         if not details:
@@ -598,7 +620,7 @@ class Overlay:
                 row = tk.Frame(rows.body, bg=SURFACE, padx=9, pady=7)
                 row.pack(fill="x", pady=(0, 5))
                 title, fg, _ = STATES.get(item["status"], ("Без отметки", INK, SURFACE))
-                _button(row, "Исправить", lambda entry=item: self._editor(player, entry=entry, on_saved=history)).pack(side="right")
+                _button(row, "Изменить…", lambda entry=item: self._editor(player, entry=entry, on_saved=history)).pack(side="right")
                 _label(row, title, 10, fg, True).pack(fill="x")
                 _label(row, str(item["date"]), 9, MUTED).pack(fill="x")
                 if item.get("note"):
@@ -674,32 +696,30 @@ class Overlay:
         self.alert_player = player
         header = tk.Frame(self.alert, bg=SURFACE)
         header.pack(fill="x")
-        more = _button(header, "Подробнее", lambda: self._report(player))
-        more.pack(side="right")
-        _label(header, "Игрок вышел из матча", 9, GOLD, True).pack(fill="x")
+        _label(header, "Игрок отключился · без оценки", 9, GOLD, True).pack(fill="x")
         _label(header, _display_name(player["name"]), 10 if self.compact else 12, bold=True,
                width=1).pack(fill="x")
         actions = tk.Frame(self.alert, bg=SURFACE)
         actions.pack(fill="x", pady=(5, 0))
 
-        def finish(status):
+        def leave_unrated(skip=False):
             if self.alert_player is None or self.alert_player["id"] != player["id"]:
                 return
-            if status:
+            if skip:
                 try:
-                    self.store.resolve(player["id"], status, "")
-                except (sqlite3.Error, OSError, ValueError) as error:
-                    messagebox.showerror("Не удалось сохранить отметку", str(error), parent=self.root)
+                    self.store.dismiss(player["id"])
+                except sqlite3.Error as error:
+                    messagebox.showerror("Не удалось пропустить выход", str(error), parent=self.root)
                     return
             self._hide_alert()
             self._render()
             self._next_report()
 
-        _button(actions, "Ливер", lambda: finish("leaver")).pack(side="left")
-        _button(actions, "По договорённости", lambda: finish("agreed")).pack(side="left", padx=5)
-        _button(actions, "Позже", lambda: finish(None)).pack(side="right")
+        _button(actions, "Выбрать отметку…", lambda: self._report(player)).pack(side="left")
+        _button(actions, "Пропустить", lambda: leave_unrated(True)).pack(side="left", padx=4)
+        _button(actions, "Позже", leave_unrated).pack(side="right")
         if self.compact:
-            for button in [more, *actions.winfo_children()]:
+            for button in actions.winfo_children():
                 button.configure(padx=4, pady=0)
             self.alert.pack(fill="x", pady=(3, 1), before=self.corner_rows)
             self._queue_fit()
@@ -718,12 +738,12 @@ class Overlay:
         self._editor(player, pending=True)
 
     def _editor(self, player, entry=None, pending=False, on_saved=None):
-        title = "Игрок вышел из матча" if pending else ("Исправить запись" if entry else "Записать результат")
+        title = "Как игрок вышел из матча?" if pending else ("Изменить отметку" if entry else "Чем закончился матч для игрока?")
         dialog = self._dialog(title)
         body = tk.Frame(dialog, bg=BG, padx=16, pady=12)
         body.pack(fill="both", expand=True)
         _label(body, title, 10, GOLD, True).pack(fill="x")
-        _label(body, _display_name(player["name"]), 16, bold=True).pack(fill="x", pady=(1, 8))
+        _label(body, _display_name(player["name"]), 16, bold=True, wraplength=375).pack(fill="x", pady=(1, 6))
         selection = tk.StringVar(dialog, value=entry["status"] if entry else "")
         controls = {}
 
@@ -742,13 +762,16 @@ class Overlay:
             button = _button(body, STATES[code][0], choose, anchor="w")
             controls[code] = button
             button.pack(fill="x", pady=(0, 3))
-        _label(body, "Заметка", 9, MUTED).pack(fill="x", pady=(7, 2))
+        _label(body, "«Ливер» — вышел без договорённости. Если причина неизвестна, можно оставить выход без оценки."
+               if pending else "«Ливер» — вышел без договорённости с другими игроками.",
+               9, MUTED, wraplength=365, justify="left").pack(fill="x", pady=(3, 3))
+        _label(body, "Заметка (по желанию)", 9, MUTED).pack(fill="x", pady=(4, 2))
         note = tk.Text(body, height=2, wrap="word", font=(FONT, 10), fg=INK, bg=SURFACE,
                        insertbackground=INK, relief="flat", padx=6, pady=4, highlightthickness=1,
                        highlightcolor=GOLD, highlightbackground=LINE, undo=True)
         note.pack(fill="x")
-        if entry:
-            note.insert("1.0", entry.get("note") or "")
+        if entry or pending:
+            note.insert("1.0", (entry or player).get("note") or "")
         footer = tk.Frame(body, bg=BG)
         footer.pack(fill="x", pady=(10, 0))
 
@@ -759,6 +782,8 @@ class Overlay:
             try:
                 if action == "dismiss":
                     self.store.dismiss(player["id"])
+                elif action == "unmark":
+                    self.store.unmark(entry["id"], entry["status"])
                 else:
                     status = selection.get()
                     if not status:
@@ -778,11 +803,11 @@ class Overlay:
             if on_saved:
                 on_saved()
 
-        save = _button(footer, "Сохранить", lambda: write("save"), True)
+        save = _button(footer, "Сохранить отметку", lambda: write("save"), True)
         save.pack(side="right")
         if pending:
             _button(footer, "Позже", close).pack(side="left")
-            _button(footer, "Не учитывать", lambda: write("dismiss")).pack(side="left", padx=5)
+            _button(footer, "Пропустить выход", lambda: write("dismiss")).pack(side="left", padx=5)
             self.open_report = dialog
             self.open_report_id = player["id"]
             def destroyed(event):
@@ -793,6 +818,11 @@ class Overlay:
             dialog.bind("<Destroy>", destroyed)
         else:
             _button(footer, "Отмена", close).pack(side="left")
+            if entry:
+                _button(footer, "Снять отметку", lambda: write("unmark")).pack(side="left", padx=4)
+                text = ("После снятия этот выход вернётся в «Без оценки»." if entry["event_token"]
+                        else "Снятая отметка исчезнет из истории игрока.")
+                _label(body, text, 9, MUTED, wraplength=365, justify="left").pack(fill="x", pady=(5, 0))
         selected()
         dialog.bind("<Escape>", lambda _: close())
         self._place(dialog)

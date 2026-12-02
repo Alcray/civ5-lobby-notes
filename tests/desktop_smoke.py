@@ -89,6 +89,7 @@ def run():
             with patch("tkinter.messagebox.showerror", side_effect=AssertionError("Unexpected error dialog")):
                 overlay = Overlay(root, store)
                 monitor = Monitor(log, store, overlay, "Ожидание тестового лобби")
+                monitor.GRACE_SECONDS = 0
                 monitor.poll()
                 update()
                 assert overlay.compact and overlay.corner.winfo_ismapped()
@@ -118,39 +119,46 @@ def run():
                 finally:
                     probe.close()
 
-                press(overlay.corner_rows, "Выходы · 1")
+                press(overlay.corner_rows, "Без оценки · 1")
                 assert not overlay.compact and overlay.pending_button.winfo_ismapped()
-                press(overlay.rows.body, "Разобрать")
+                press(overlay.rows.body, "Выбрать отметку…")
                 report = overlay.open_report
                 assert report is not None and report.winfo_ismapped()
                 press(report, "Ливер")
+                assert store.lookup("Орион", sid) is None
                 note = next(child for child in children(report) if isinstance(child, tk.Text))
                 note.insert("1.0", "Вышел на третьем ходу")
-                press(report, "Сохранить")
+                press(report, "Сохранить отметку")
                 assert not store.pending()
                 assert store.lookup("Орион", sid)["note"] == "Вышел на третьем ходу"
 
                 emit("left", "game", second)
-                press(overlay.alert, "По договорённости")
                 emit("roster", "game", third)
+                press(overlay.alert, "Выбрать отметку…")
+                press(overlay.open_report, "Ушёл по договорённости")
+                press(overlay.open_report, "Сохранить отметку")
                 emit("closed", "game")
                 overlay.lobby_button.invoke()
                 update()
-                press(overlay.rows.body, "Отметить «Остался»")
-                assert store.lookup("Луна")["count"] == 1
+                assert store.lookup("Луна") is None
+                overlay.matches_button.invoke()
+                update()
+                assert store.matches()[0]["players"] == 3
 
                 # A renamed player with the same SteamID should get the saved badge.
                 emit("roster", "lobby", player(4, sid, "Новое имя"), second, third)
+                overlay.lobby_button.invoke()
+                update()
                 badge("Новое имя", "Ливер")
                 badge("Марк", "Ушёл по договорённости")
-                badge("Луна", "Остался до конца")
+                badge("Луна", "Без отметки")
                 assert "Последний состав матча" not in texts(overlay.rows.body)
                 assert not store.pending()
-                press(overlay.full, "К значку")
+                press(overlay.full, "Компактный вид")
                 assert overlay.compact
                 badge("Новое имя", "Ливер  1/1")
                 badge("Марк", "По договорённости  0/1")
-                badge("Луна", "Остался  0/1")
+                badge("Луна", "Без отметки")
                 save_preview()
 
                 # More than four players: the returning leaver remains in view.
@@ -160,8 +168,8 @@ def run():
                 press(overlay.corner_rows, "Все игроки · 6")
                 assert not overlay.compact
                 badge("Гость 4", "Без отметки")
-                press(overlay.full, "К значку")
-                press(overlay.corner, "Журнал")
+                press(overlay.full, "Компактный вид")
+                press(overlay.corner, "Открыть журнал")
                 assert not overlay.compact and overlay.full.winfo_ismapped()
                 overlay._detail({"name": "Гость 4", "steam_id": None})
                 update()
@@ -173,8 +181,17 @@ def run():
                 press(editor, "Сохранить")
                 assert "Моя пометка" in texts(detail)
                 detail.destroy()
-                press(overlay.full, "К значку")
+                press(overlay.full, "Компактный вид")
                 badge("Гость 4", "Моя пометка")
+                overlay._detail({"name": "Новое имя", "steam_id": sid})
+                update()
+                detail, = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel) and w.winfo_ismapped()]
+                press(detail, "Изменить…")
+                editor, = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)
+                           and w.title() == "Изменить отметку"]
+                press(editor, "Снять отметку")
+                assert store.lookup("Новое имя", sid) is None
+                assert store.pending()[0]["steam_id"] == sid
         finally:
             root.destroy()
             store.close()

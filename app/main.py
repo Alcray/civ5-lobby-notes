@@ -104,6 +104,8 @@ def main_window(only_if_idle=False, start_in_tray=False):
     monitor = None
     def change_paths(new):
         nonlocal paths, monitor
+        if monitor is not None:
+            monitor.finish_observation()
         paths = new
         ui.set_roster([])
         if paths.get("pending_connect"):
@@ -137,6 +139,7 @@ def main_window(only_if_idle=False, start_in_tray=False):
     finally:
         if tray is not None:
             tray.close()
+        monitor.finish_observation()
         store.close()
 
 

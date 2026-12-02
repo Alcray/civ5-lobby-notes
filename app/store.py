@@ -62,10 +62,43 @@ class Store:
                     label TEXT NOT NULL,
                     details TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS matches (
+                    id INTEGER PRIMARY KEY,
+                    started TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    state TEXT NOT NULL DEFAULT 'active'
+                );
+                CREATE TABLE IF NOT EXISTS match_players (
+                    match_id INTEGER NOT NULL REFERENCES matches(id),
+                    key TEXT NOT NULL, name TEXT NOT NULL, steam_id TEXT,
+                    PRIMARY KEY (match_id, key)
+                );
             """)
 
     def close(self):
         self.db.close()
+
+    def start_match(self):
+        with self.db:
+            self.db.execute("UPDATE matches SET state='interrupted' WHERE state='active'")
+            return self.db.execute("INSERT INTO matches DEFAULT VALUES").lastrowid
+
+    def observe_players(self, match_id, players):
+        rows = [(match_id, *player_id(p["name"], p.get("steam_id"))) for p in players]
+        with self.db:
+            self.db.executemany("""INSERT INTO match_players(match_id,key,name,steam_id) VALUES(?,?,?,?)
+                ON CONFLICT(match_id,key) DO UPDATE SET name=excluded.name""", rows)
+
+    def end_match(self, match_id, reason):
+        with self.db:
+            self.db.execute("UPDATE matches SET state=? WHERE id=? AND state='active'", (reason, match_id))
+
+    def matches(self):
+        return self._rows("""SELECT m.id,m.state,count(p.key) AS players,
+            strftime('%d.%m.%Y %H:%M', m.started, 'localtime') AS date FROM matches m
+            LEFT JOIN match_players p ON p.match_id=m.id GROUP BY m.id ORDER BY m.id DESC""")
+
+    def participants(self, match_id):
+        return self._rows("SELECT * FROM match_players WHERE match_id=? ORDER BY name COLLATE NOCASE", (match_id,))
 
     def set_annotation(self, name, steam_id, label, details=""):
         key, name, steam_id = player_id(name, steam_id)
@@ -98,6 +131,17 @@ class Store:
             self.db.execute("""UPDATE entries SET status=?, note=?
                 WHERE id=? AND status IN ('agreed','stayed','leaver')""",
                 (status, note, entry_id))
+
+    def unmark(self, entry_id, expected_status):
+        """Remove one recorded result. Keep the event token to prevent duplicates."""
+        if expected_status not in STATUSES:
+            raise ValueError("Выберите сохранённую отметку.")
+        with self.db:
+            changed = self.db.execute("""UPDATE entries
+                SET status=CASE WHEN event_token IS NULL THEN 'dismissed' ELSE 'pending' END
+                WHERE id=? AND status=?""", (entry_id, expected_status))
+            if changed.rowcount != 1:
+                raise ValueError("Эта запись уже изменилась. Откройте карточку заново.")
 
     def queue(self, name, steam_id, token):
         key, name, steam_id = player_id(name, steam_id)

@@ -141,13 +141,53 @@ class Notes(unittest.TestCase):
         monitor.poll()
         self.assertFalse(panel.players)
         self.assertTrue(panel.last)
-        item, = panel.departures
-        self.db.resolve(item["id"], "leaver", "")
+        self.assertEqual(panel.departures, [])
+        self.assertEqual(self.db.pending(), [])
+        match, = self.db.matches()
+        self.assertEqual(self.db.participants(match["id"])[0]["steam_id"], ID)
         self.append(line(name="Новый ник"))
         monitor.poll()
-        self.assertEqual(self.db.lookup(panel.players[0]["name"], panel.players[0]["steam_id"])["status"],
-                         "leaver")
-        self.assertEqual(len(panel.departures), 1)
+        self.assertIsNone(self.db.lookup(panel.players[0]["name"], panel.players[0]["steam_id"]))
+        self.assertEqual(len(panel.departures), 0)
+
+    def test_only_single_confirmed_departure_prompts_and_unmark_restores_pending(self):
+        from unittest.mock import patch
+        ui = Panel()
+        monitor = Monitor(self.log, self.db, ui, "waiting")
+        roster = line(phase="game").rstrip() + b";2,-,42;3,-,43\n"
+        remaining = b"LedgerGame: CIV5LN1|roster|game|2,-,42;3,-,43\n"
+        with patch("app.feed.time.monotonic",return_value=10):
+            monitor.poll()
+            self.append(roster + line("left", "game") + remaining)
+            monitor.poll()
+        self.assertFalse(ui.departures)
+        with patch("app.feed.time.monotonic",return_value=23):
+            self.append(remaining)
+            monitor.poll()
+        departure, = ui.departures
+        self.db.resolve(departure["id"], "leaver", "заметка")
+        self.db.unmark(departure["id"], "leaver")
+        self.assertFalse(self.db.search())
+        self.assertEqual(self.db.pending()[0]["note"], "заметка")
+        self.assertEqual(len(self.db.participants(self.db.matches()[0]["id"])), 3)
+
+    def test_mass_disconnect_and_reconnect_do_not_prompt(self):
+        from unittest.mock import patch
+        ui = Panel()
+        monitor = Monitor(self.log, self.db, ui, "waiting")
+        roster = line(phase="game").rstrip() + b";2,-,42;3,-,43\n"
+        with patch("app.feed.time.monotonic",return_value=10):
+            monitor.poll()
+            self.append(roster + line("left","game") + roster)
+            monitor.poll()
+        with patch("app.feed.time.monotonic",return_value=25):
+            self.append(roster)
+            monitor.poll()
+            self.assertFalse(self.db.pending())
+            self.append(line("left","game") + line("left","game","B","-",2) + b"LedgerGame: CIV5LN1|roster|game|3,-,43\n" + line("closed","game"))
+            monitor.poll()
+        self.assertFalse(ui.departures)
+        self.assertEqual(self.db.matches()[0]["state"], "dispersed")
 
     def test_settings_round_trip_uses_chosen_profile(self):
         paths = {"game": str(self.directory / "Civ"), "user": str(self.directory / "Профиль"), "connected": True}

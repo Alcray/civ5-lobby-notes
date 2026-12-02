@@ -16,26 +16,21 @@ class OverlayStateTests(unittest.TestCase):
         self.ui.roster = []
         self.ui.manual = []
         self.ui.previous_roster = []
-        self.ui.finished = set()
         self.ui.alert_player = None
         self.ui.open_report = None
         self.ui.open_report_id = None
         self.ui.departures = deque()
         self.player = {"name": "Rhea", "steam_id": "76561198000000001"}
 
-    def test_stayed_can_be_marked_once_after_closing_match(self):
+    def test_closing_match_remembers_roster_without_rating_anyone(self):
         self.ui.set_roster([self.player])
         self.ui.end_roster(remember=True)
         self.assertEqual(self.ui._players(), [])
         self.assertEqual(self.ui.previous_roster, [self.player])
-        for _ in range(2):
-            self.ui._mark_stayed(self.player)
-        profile = self.ui.store.lookup(**self.player)
-        self.assertEqual((profile["status"], profile["count"]), ("stayed", 1))
+        self.assertIsNone(self.ui.store.lookup(**self.player))
         self.ui.set_roster([])
         self.assertEqual(self.ui.previous_roster, [])
-        self.ui._mark_stayed(self.player)
-        self.assertEqual(self.ui.store.lookup(**self.player)["count"], 1)
+        self.assertEqual(self.ui.store.search(), [])
 
     def test_lobby_closure_and_departed_players_do_not_become_finishers(self):
         self.ui.set_roster([self.player])
