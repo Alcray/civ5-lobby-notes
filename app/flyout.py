@@ -61,6 +61,7 @@ if sys.platform == "win32":
     bind(user, "GetWindowRect", wt.BOOL, wt.HWND, ct.POINTER(wt.RECT))
     bind(user, "GetClientRect", wt.BOOL, wt.HWND, ct.POINTER(wt.RECT))
     bind(user, "GetAncestor", wt.HWND, wt.HWND, wt.UINT)
+    bind(user, "GetForegroundWindow", wt.HWND)
     bind(user, "SetWindowPos", wt.BOOL, wt.HWND, wt.HWND, ct.c_int, ct.c_int,
          ct.c_int, ct.c_int, wt.UINT)
     bind(user, "SetLayeredWindowAttributes", wt.BOOL, wt.HWND, wt.DWORD, wt.BYTE, wt.DWORD)
@@ -128,6 +129,10 @@ PREVIEW_TITLE = "Civ V Lobby Watch — lobby marks"
 class LobbyPreview:
     """Click-through, non-activating window. Tk stays withdrawn throughout its lifetime."""
 
+    class_name = PREVIEW_CLASS
+    title = PREVIEW_TITLE
+    extended_style = 0x080800A8  # NOACTIVATE | TOOLWINDOW | TOPMOST | LAYERED | TRANSPARENT
+
     def __init__(self):
         self.hwnd = self.atom = self.brush = self.font = None
         self.colors = {}
@@ -144,18 +149,26 @@ class LobbyPreview:
         return user.DefWindowProcW(hwnd, msg, wp, lp)
 
     def show(self, where, count, rows):
+        def contents(label, px, width):
+            label(f"Лобби · {count}", px(12), 0, width - px(24), "#e6c888")
+            mark_x = width // 2
+            for index, (name, mark, color) in enumerate(rows, 1):
+                label(name, px(12), index, mark_x - px(16), "#f3f0e4")
+                label(mark, mark_x, index, width - mark_x - px(8), color)
+        return self._show_window(where, 320, 16 + 24 * (1 + len(rows)), contents)
+
+    def _show_window(self, where, w, h, contents):
         self.close()
         self.brush = gdi.CreateSolidBrush(_color("#19201e"))
-        cls = tray._WindowClass(proc=self.wndproc, instance=self.instance, brush=self.brush, name=PREVIEW_CLASS)
+        cls = tray._WindowClass(proc=self.wndproc, instance=self.instance, brush=self.brush, name=self.class_name)
         self.atom = user.RegisterClassW(ct.byref(cls))
         if not self.atom:
             self.close()
             return False
         px = lambda value: round(value * where.scale)
-        width, height = where.fit(px(320), px(16 + 24 * (1 + len(rows))))
+        width, height = where.fit(px(w), px(h))
         x, y = where.position(width, height)
-        # WS_EX_NOACTIVATE | TOOLWINDOW | TOPMOST | LAYERED | TRANSPARENT.
-        self.hwnd = user.CreateWindowExW(0x080800A8, PREVIEW_CLASS, PREVIEW_TITLE, 0x80000000,
+        self.hwnd = user.CreateWindowExW(self.extended_style, self.class_name, self.title, 0x80000000,
                                          x, y, width, height, None, None, self.instance, None)
         if not self.hwnd:
             self.close()
@@ -168,11 +181,7 @@ class LobbyPreview:
             if child:
                 self.colors[child] = _color(color)
                 user.SendMessageW(child, 0x0030, self.font or 0, 0)  # WM_SETFONT
-        label(f"Лобби · {count}", px(12), 0, width - px(24), "#e6c888")
-        mark_x = width // 2
-        for index, (name, mark, color) in enumerate(rows, 1):
-            label(name, px(12), index, mark_x - px(16), "#f3f0e4")
-            label(mark, mark_x, index, width - mark_x - px(8), color)
+        contents(label, px, width)
         user.SetLayeredWindowAttributes(self.hwnd, 0, 255, 2)  # LWA_ALPHA
         return bool(user.SetWindowPos(self.hwnd, -1, x, y, width, height, 0x50))  # SHOWWINDOW | NOACTIVATE
 
@@ -182,7 +191,7 @@ class LobbyPreview:
             self.hwnd = None
         self.colors.clear()
         if self.atom:
-            user.UnregisterClassW(PREVIEW_CLASS, self.instance)
+            user.UnregisterClassW(self.class_name, self.instance)
             self.atom = None
             self.brush = None  # UnregisterClass releases the registered class brush.
         if self.brush:
@@ -191,3 +200,33 @@ class LobbyPreview:
         if self.font:
             gdi.DeleteObject(self.font)
             self.font = None
+
+
+class DeparturePrompt(LobbyPreview):
+    """Clickable tray prompt that never activates on arrival."""
+    class_name = "CivVLobbyNotes.DeparturePrompt"
+    title = "Civ V · Игрок вышел из матча"
+    extended_style = 0x08080088  # Accept mouse clicks, retain WS_EX_NOACTIVATE.
+
+    def __init__(self, choose):
+        super().__init__()
+        self.choose = choose
+
+    def _dispatch(self, hwnd, msg, wp, lp):
+        if msg == 0x0111 and lp and wp in (1, 2, 3):  # WM_COMMAND / BN_CLICKED
+            self.choose(("yes", "no", "later")[wp - 1])
+            return 0
+        return super()._dispatch(hwnd, msg, wp, lp)
+
+    def show(self, where, name):
+        def contents(label, px, width):
+            label(name, px(12), 0, width - px(24), "#e6c888")
+            label("Вышел из матча. Отметить как ливера?", px(12), 1, width - px(24), "#f3f0e4")
+            button_width = (width - px(32)) // 3
+            for index, caption in enumerate(("Да, ливер", "Нет", "Позже")):
+                child = user.CreateWindowExW(0, "BUTTON", caption, 0x50000000,
+                    px(12) + index * (button_width + px(4)), px(58), button_width, px(28),
+                    self.hwnd, index + 1, self.instance, None)
+                if child:
+                    user.SendMessageW(child, 0x0030, self.font or 0, 0)
+        return self._show_window(where, 340, 96, contents)

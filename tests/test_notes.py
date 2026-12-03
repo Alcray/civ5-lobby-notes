@@ -150,7 +150,7 @@ class Notes(unittest.TestCase):
         self.assertIsNone(self.db.lookup(panel.players[0]["name"], panel.players[0]["steam_id"]))
         self.assertEqual(len(panel.departures), 0)
 
-    def test_only_single_confirmed_departure_prompts_and_unmark_restores_pending(self):
+    def test_departure_prompts_on_first_poll_and_unmark_restores_pending(self):
         from unittest.mock import patch
         ui = Panel()
         monitor = Monitor(self.log, self.db, ui, "waiting")
@@ -160,7 +160,7 @@ class Notes(unittest.TestCase):
             monitor.poll()
             self.append(roster + line("left", "game") + remaining)
             monitor.poll()
-        self.assertFalse(ui.departures)
+        self.assertEqual(len(ui.departures), 1)
         with patch("app.feed.time.monotonic",return_value=23):
             self.append(remaining)
             monitor.poll()
@@ -170,6 +170,31 @@ class Notes(unittest.TestCase):
         self.assertFalse(self.db.search())
         self.assertEqual(self.db.pending()[0]["note"], "заметка")
         self.assertEqual(len(self.db.participants(self.db.matches()[0]["id"])), 3)
+
+    def test_two_departures_ten_seconds_apart_while_match_continues(self):
+        from unittest.mock import patch
+        ui = Panel()
+        ui.cancel_departure = self.db.dismiss
+        monitor = Monitor(self.log, self.db, ui, "waiting")
+        monitor.poll()
+        roster = line(phase="game").rstrip() + b";2,-,42;3,-,43;4,-,44\n"
+        self.append(roster + line("left", "game"))
+        with patch("app.feed.time.monotonic", return_value=100):
+            monitor.poll()
+            self.assertEqual(len(ui.departures), 1)
+        self.append(b"LedgerGame: CIV5LN1|roster|game|2,-,42;3,-,43;4,-,44\n" +
+                    line("left", "game", "B", "-", 2) +
+                    b"LedgerGame: CIV5LN1|roster|game|3,-,43;4,-,44\n")
+        with patch("app.feed.time.monotonic", return_value=110):
+            monitor.poll()
+            self.assertEqual([p["name"] for p in ui.departures], ["Маша", "B"])
+            self.append(line("left", "game", "B", "-", 2))
+            monitor.poll()
+            self.assertEqual(len(self.db.pending()), 2)
+            self.append(b"LedgerGame: CIV5LN1|roster|game|2,-,42;3,-,43;4,-,44\n")
+            monitor.poll()
+            self.assertEqual([p["name"] for p in self.db.pending()], ["Маша"])
+            self.assertFalse(self.db.search())
 
     def test_mass_disconnect_and_reconnect_do_not_prompt(self):
         from unittest.mock import patch

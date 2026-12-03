@@ -16,6 +16,7 @@ def run():
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from app.feed import Monitor
+    from app import flyout
     from app.store import Store
     from app.ui import Overlay
 
@@ -89,7 +90,6 @@ def run():
             with patch("tkinter.messagebox.showerror", side_effect=AssertionError("Unexpected error dialog")):
                 overlay = Overlay(root, store)
                 monitor = Monitor(log, store, overlay, "Ожидание тестового лобби")
-                monitor.GRACE_SECONDS = 0
                 monitor.poll()
                 update()
                 assert overlay.compact and overlay.corner.winfo_ismapped()
@@ -134,7 +134,7 @@ def run():
 
                 emit("left", "game", second)
                 emit("roster", "game", third)
-                press(overlay.alert, "Выбрать отметку…")
+                press(overlay.alert, "Да, ливер")
                 press(overlay.open_report, "Ушёл по договорённости")
                 press(overlay.open_report, "Сохранить отметку")
                 emit("closed", "game")
@@ -192,6 +192,39 @@ def run():
                 press(editor, "Снять отметку")
                 assert store.lookup("Новое имя", sid) is None
                 assert store.pending()[0]["steam_id"] == sid
+                detail.destroy()
+                overlay.hide()
+                update()
+
+                # Use real Win32 buttons while the journal is hidden in the tray.
+                def popup_button(caption):
+                    hwnd = overlay.departure_prompt.hwnd
+                    child = flyout.user.FindWindowExW(hwnd, None, "BUTTON", caption)
+                    assert child and flyout.user.IsWindowVisible(hwnd)
+                    flyout.user.SendMessageW(child, 0x00F5, 0, 0)  # BM_CLICK
+                    update()
+
+                fourth = player(4, "-", "Aster")
+                emit("roster", "game", first, second, third, fourth)
+                foreground = flyout.user.GetForegroundWindow()
+                emit("left", "game", second)
+                assert overlay.departure_prompt.hwnd and root.state() == "withdrawn"
+                assert flyout.user.GetForegroundWindow() == foreground
+                emit("left", "game", third)
+                assert overlay.alert_player["name"] == "Марк"
+                popup_button("Нет")
+                assert overlay.alert_player["name"] == "Луна"
+                popup_button("Да, ливер")
+                assert not store.lookup("Луна") and overlay.open_report.winfo_ismapped()
+                press(overlay.open_report, "Сохранить отметку")
+                assert store.lookup("Луна")["status"] == "leaver"
+                overlay.hide()
+                overlay.DEPARTURE_TIMEOUT_MS = 10
+                emit("left", "game", fourth)
+                root.after(80, root.quit)
+                root.mainloop()
+                assert overlay.alert_player is None and overlay.departure_prompt is None
+                assert any(p["name"] == "Aster" for p in store.pending())
         finally:
             root.destroy()
             store.close()

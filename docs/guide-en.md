@@ -20,13 +20,15 @@ Run **CivVLobbyNotes-Setup.exe** and click **Установить** (Install). S
 
 ## 2. Decide how to record a departure
 
-During an ongoing match, the panel waits at least 12 seconds and checks a fresh roster before it asks about a departure. A quick reconnect, closing the match, or losing several players together can suppress the prompt.
+When Civ V reports that someone has disconnected and other players are still connected, a small question appears beside the Windows clock or in the open journal. It names the player and keeps keyboard focus in the game. If two players leave in succession, each gets a separate question. Lobby exits and a host change alone stay silent.
 
 | Button | Action |
 | --- | --- |
-| **Выбрать отметку…** | Open the named player’s card. Select an outcome, then press **Сохранить отметку** to record it. |
-| **Пропустить** | Ignore this event. The player keeps their existing marks. |
-| **Позже** | Keep the event under **Без оценки** for later. |
+| **Да, ливер** | Review the player’s name and press **Сохранить отметку** to confirm. You can also choose **Ушёл по договорённости** here. |
+| **Нет** | Dismiss this departure without giving the player a mark. |
+| **Позже** or no answer for 20 seconds | Keep the departure under **Без оценки** and show the next question, if any. |
+
+A quick reconnect withdraws an unanswered question. When all other players disappear together, the journal treats it as a lost connection.
 
 ## 3. Review the match roster
 

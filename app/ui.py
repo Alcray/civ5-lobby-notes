@@ -127,6 +127,8 @@ def _start_hotkey(events, stopped):
 
 
 class Overlay:
+    DEPARTURE_TIMEOUT_MS = 20_000
+
     def __init__(self, root, store, on_setup=None):
         self.root, self.store, self.on_setup = root, store, on_setup
         self.roster = []
@@ -138,6 +140,8 @@ class Overlay:
         self.source = tk.StringVar(root, value="Ожидание данных лобби")
         self.departures = deque()
         self.alert_player = None
+        self.departure_prompt = None
+        self.departure_timer = None
         self.open_report = None
         self.open_report_id = None
         self.hotkeys = queue.SimpleQueue()
@@ -223,6 +227,7 @@ class Overlay:
         if event.widget is self.root:
             self.stopped.set()
             self._close_preview()
+            self._close_departure_prompt()
 
     def _close_preview(self):
         if self.preview_timer is not None:
@@ -250,6 +255,7 @@ class Overlay:
                 self.preview_timer = self.root.after(15_000, self._close_preview)
             return
         self._close_preview()
+        self._close_departure_prompt()
         self.tray_anchor = anchor
         self._position_panel()
         self.root.deiconify()
@@ -260,6 +266,8 @@ class Overlay:
     def hide(self):
         self._close_preview()
         self.root.withdraw()
+        if self.alert_player:
+            self._popup_departure(self.alert_player)
 
     def set_compact(self, enabled):
         if self.compact == enabled:
@@ -684,40 +692,71 @@ class Overlay:
                 return
 
     def _hide_alert(self):
+        self._close_departure_prompt()
+        if self.departure_timer is not None:
+            self.root.after_cancel(self.departure_timer)
+            self.departure_timer = None
         self.alert.pack_forget()
         for child in self.alert.winfo_children():
             child.destroy()
         self.alert_player = None
         self._queue_fit()
 
+    def _close_departure_prompt(self):
+        if self.departure_prompt is not None:
+            self.departure_prompt.close()
+            self.departure_prompt = None
+
+    def _popup_departure(self, player):
+        if os.name != "nt" or self.departure_prompt:
+            return
+        self._close_preview()
+        def clicked(choice):
+            self.root.after_idle(lambda: self._answer_departure(player, choice))
+        self.departure_prompt = flyout.DeparturePrompt(clicked)
+        if not self.departure_prompt.show(flyout.location(self.root), _display_name(player["name"])):
+            self._close_departure_prompt()
+
+    def cancel_departure(self, entry_id):
+        # Keep an editor the user has already opened and any note being typed.
+        if entry_id == self.open_report_id:
+            return
+        self.store.dismiss(entry_id)
+        if self.alert_player and self.alert_player["id"] == entry_id:
+            self._hide_alert()
+        self._render()
+        self._next_report()
+
+    def _answer_departure(self, player, choice):
+        if not self.alert_player or self.alert_player["id"] != player["id"]:
+            return
+        if choice == "yes":
+            if self.departure_prompt is not None:
+                self.show_at_tray()
+            self._report(player, initial="leaver")
+            return
+        if choice == "no":
+            try:
+                self.store.dismiss(player["id"])
+            except sqlite3.Error as error:
+                messagebox.showerror("Не удалось пропустить выход", str(error), parent=self.root)
+                return
+        self._hide_alert()
+        self._render()
+        self._next_report()
+
     def _show_alert(self, player):
-        # This card is part of the existing panel. Game events never create, raise
-        # or focus a native window, including when the panel has been minimized.
         self.alert_player = player
         header = tk.Frame(self.alert, bg=SURFACE)
         header.pack(fill="x")
-        _label(header, "Игрок отключился · без оценки", 9, GOLD, True).pack(fill="x")
+        _label(header, "Вышел из матча. Отметить как ливера?", 9, GOLD, True).pack(fill="x")
         _label(header, _display_name(player["name"]), 10 if self.compact else 12, bold=True,
                width=1).pack(fill="x")
         actions = tk.Frame(self.alert, bg=SURFACE)
         actions.pack(fill="x", pady=(5, 0))
 
-        def leave_unrated(skip=False):
-            if self.alert_player is None or self.alert_player["id"] != player["id"]:
-                return
-            if skip:
-                try:
-                    self.store.dismiss(player["id"])
-                except sqlite3.Error as error:
-                    messagebox.showerror("Не удалось пропустить выход", str(error), parent=self.root)
-                    return
-            self._hide_alert()
-            self._render()
-            self._next_report()
-
-        _button(actions, "Выбрать отметку…", lambda: self._report(player)).pack(side="left")
-        _button(actions, "Пропустить", lambda: leave_unrated(True)).pack(side="left", padx=4)
-        _button(actions, "Позже", leave_unrated).pack(side="right")
+        for caption, choice in (("Да, ливер", "yes"), ("Нет", "no"), ("Позже", "later")):
+            _button(actions, caption, lambda c=choice: self._answer_departure(player, c)).pack(side="left", padx=2)
         if self.compact:
             for button in actions.winfo_children():
                 button.configure(padx=4, pady=0)
@@ -725,8 +764,13 @@ class Overlay:
             self._queue_fit()
         else:
             self.alert.pack(fill="x", padx=16, pady=(7, 0), before=self.rows)
+        if os.name == "nt" and (self.root.state() in ("withdrawn", "iconic")
+                or flyout.user.GetForegroundWindow() != flyout.user.GetAncestor(self.root.winfo_id(), 2)):
+            self._popup_departure(player)
+        self.departure_timer = self.root.after(self.DEPARTURE_TIMEOUT_MS,
+            lambda: self._answer_departure(player, "later"))
 
-    def _report(self, player):
+    def _report(self, player, initial=""):
         if self.alert_player is not None and self.alert_player["id"] == player["id"]:
             self._hide_alert()
         if self.open_report is not None:
@@ -735,16 +779,16 @@ class Overlay:
                 self.open_report.lift()
                 return
             self.open_report.destroy()
-        self._editor(player, pending=True)
+        self._editor(player, pending=True, initial=initial)
 
-    def _editor(self, player, entry=None, pending=False, on_saved=None):
+    def _editor(self, player, entry=None, pending=False, on_saved=None, initial=""):
         title = "Как игрок вышел из матча?" if pending else ("Изменить отметку" if entry else "Чем закончился матч для игрока?")
         dialog = self._dialog(title)
         body = tk.Frame(dialog, bg=BG, padx=16, pady=12)
         body.pack(fill="both", expand=True)
         _label(body, title, 10, GOLD, True).pack(fill="x")
         _label(body, _display_name(player["name"]), 16, bold=True, wraplength=375).pack(fill="x", pady=(1, 6))
-        selection = tk.StringVar(dialog, value=entry["status"] if entry else "")
+        selection = tk.StringVar(dialog, value=entry["status"] if entry else initial)
         controls = {}
 
         def selected():
