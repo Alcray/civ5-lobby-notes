@@ -56,6 +56,7 @@ $watcherVersion = Join-Path $BuildDir 'watcher-version.cs'
 & $csc '/nologo' '/target:winexe' '/platform:x64' '/optimize+' "/out:$watcher" "/win32icon:$(Join-Path $PSScriptRoot 'lobby.ico')" $watcherVersion (Join-Path $PSScriptRoot 'CivVLobbyWatcher.cs')
 if ($LASTEXITCODE -ne 0) { throw "Game watcher compilation exited with $LASTEXITCODE" }
 $licenses = (New-Item -ItemType Directory -Force -Path (Join-Path $bundle 'licenses')).FullName
+Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $licenses 'CivVLobbyNotes.txt')
 $runtimeLicense = & $Python -c "import sys; from pathlib import Path; print(Path(sys.base_prefix) / 'LICENSE.txt')"
 $loaderLicense = & $Python -c "from importlib.metadata import distribution; d = distribution('PyInstaller'); print(next(d.locate_file(f) for f in d.files if f.name == 'COPYING.txt'))"
 Copy-Item -LiteralPath $runtimeLicense -Destination (Join-Path $licenses 'Python.txt')

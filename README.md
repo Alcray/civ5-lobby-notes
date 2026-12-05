@@ -4,6 +4,8 @@
 
 [English guide with screenshots](docs/guide-en.md)
 
+Исходный код оверлея доступен по [лицензии MIT](LICENSE). Готовый установщик для Windows можно скачать из [последнего релиза](https://github.com/Alcray/civ5-lobby-notes/releases/latest).
+
 ## Первый запуск
 
 1. Запустите **CivVLobbyNotes-Setup.exe** и нажмите **Установить**. Мастер найдёт Steam и профиль игры. Если Civ V уже запущена, подключение завершится после выхода из игры. [Скачать установщик](https://github.com/Alcray/civ5-lobby-notes/releases/latest)
